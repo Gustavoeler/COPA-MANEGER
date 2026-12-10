@@ -1,0 +1,6 @@
+{
+  "name": "CopaManager",
+  "description": "Gerenciador de futebol online estilo OSM com 6 salas, leilão de elenco, simulação em futebol de botão, mercado de transferências e Libertadores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
