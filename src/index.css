@@ -7,6 +7,11 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #F4F7F5;
@@ -35,12 +40,79 @@
   }
 }
 
+@keyframes rankRiseFlash {
+  0% {
+    background-color: rgba(16, 185, 129, 0.28);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes rankDropFlash {
+  0% {
+    background-color: rgba(239, 68, 68, 0.22);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes moneyFall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18%, 0) rotate(-14deg) scale(0.9);
+  }
+  12% {
+    opacity: 0.92;
+  }
+  85% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(12px, 340px, 0) rotate(22deg) scale(1.02);
+  }
+}
+
+@keyframes prizeSweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
 .animate-screen-in {
-  animation: fadeSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-rank-up {
+  animation: rankRiseFlash 1.4s ease-out;
+}
+
+.animate-rank-down {
+  animation: rankDropFlash 1.4s ease-out;
+}
+
+.money-fall-item {
+  animation-name: moneyFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+.prize-sweep-sheen {
+  animation: prizeSweep 3.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-screen-in {
+  .animate-screen-in,
+  .animate-rank-up,
+  .animate-rank-down,
+  .money-fall-item,
+  .prize-sweep-sheen {
     animation: none;
   }
 }

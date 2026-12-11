@@ -11,7 +11,9 @@ import {
   autoPickLineup,
   DEFAULT_INSTRUCTIONS,
   FORMATION_SLOTS,
+  getTeamModeRules,
   isPlayerAvailable,
+  normalizeFormationForMode,
   PLAYING_STYLES,
   SlotTag,
 } from './tactics';
@@ -213,21 +215,23 @@ export function buildAgentsForClub(
   formation: Formation,
   existing: MatchAgent[]
 ): MatchAgent[] {
-  const slots = FORMATION_SLOTS[formation];
+  const rules = getTeamModeRules(club.teamMode);
+  const safeFormation = normalizeFormationForMode(formation, club.teamMode);
+  const slots = FORMATION_SLOTS[safeFormation];
   const morale = club.morale ?? 78;
 
   // At match start (existing.length === 0), filter out injured/suspended players and backfill via autoPickLineup
-  let starterIds = club.starters.slice(0, 11);
+  let starterIds = club.starters.slice(0, rules.starterCount);
   if (existing.length === 0) {
     const validIds = starterIds.filter((pid) => {
       const pl = club.players.find((p) => p.id === pid);
       return pl && isPlayerAvailable(pl);
     });
-    if (validIds.length < Math.min(11, club.players.length)) {
-      const picked = autoPickLineup(club.players, formation).starters;
+    if (validIds.length < Math.min(rules.starterCount, club.players.length)) {
+      const picked = autoPickLineup(club.players, safeFormation, club.teamMode).starters;
       const seen = new Set(validIds);
       for (const pid of picked) {
-        if (validIds.length >= 11) break;
+        if (validIds.length >= rules.starterCount) break;
         if (!seen.has(pid)) {
           seen.add(pid);
           validIds.push(pid);
@@ -297,10 +301,12 @@ export function createMatchEngineState(
   awayClub: Club,
   ticksPerMinute = 220
 ): MatchEngineState {
-  const homeAgents = buildAgentsForClub(homeClub, 'HOME', homeClub.formation, []);
-  const awayAgents = buildAgentsForClub(awayClub, 'AWAY', awayClub.formation, []);
+  const homeFormation = normalizeFormationForMode(homeClub.formation, homeClub.teamMode);
+  const awayFormation = normalizeFormationForMode(awayClub.formation, awayClub.teamMode);
+  const homeAgents = buildAgentsForClub(homeClub, 'HOME', homeFormation, []);
+  const awayAgents = buildAgentsForClub(awayClub, 'AWAY', awayFormation, []);
 
-  const homeAtt = homeAgents.find((a) => a.role === 'ATT') || homeAgents[9] || homeAgents[1];
+  const homeAtt = homeAgents.find((a) => a.role === 'ATT') || homeAgents[homeAgents.length - 1] || homeAgents[1];
 
   return {
     tick: 0,
@@ -374,14 +380,14 @@ export function createMatchEngineState(
     goalFlashText: null,
     halftimeTriggered: false,
     homeTactics: {
-      formation: homeClub.formation,
+      formation: homeFormation,
       style: homeClub.style,
       instructions: { ...(homeClub.instructions || DEFAULT_INSTRUCTIONS) },
       holdMatch: false,
       quickOrder: 'NORMAL',
     },
     awayTactics: {
-      formation: awayClub.formation,
+      formation: awayFormation,
       style: awayClub.style,
       instructions: { ...(awayClub.instructions || DEFAULT_INSTRUCTIONS) },
       holdMatch: false,

@@ -319,14 +319,16 @@ export function drawStadiumAndPitch25D(
   const br = projectPitchPoint(107, 71, W, H, cam);
   const bl = projectPitchPoint(-7, 71, W, H, cam);
 
-  // Outer grass apron
+  const isQuadra = homeClub.teamMode === '5v5' || awayClub.teamMode === '5v5';
+
+  // Outer floor/grass apron
   ctx.beginPath();
   ctx.moveTo(tl.sx, tl.sy);
   ctx.lineTo(tr.sx, tr.sy);
   ctx.lineTo(br.sx, br.sy);
   ctx.lineTo(bl.sx, bl.sy);
   ctx.closePath();
-  ctx.fillStyle = '#114424';
+  ctx.fillStyle = isQuadra ? '#0F2744' : '#114424';
   ctx.fill();
 
   // Top Grandstand tiers behind ad boards
@@ -423,9 +425,9 @@ export function drawStadiumAndPitch25D(
   const ads = [
     { label: 'COPAMANAGER', bg: '#064E3B', fg: '#6EE7B7' },
     { label: homeClub.shortName.toUpperCase(), bg: '#0F172A', fg: '#FFFFFF' },
-    { label: isReplay ? 'REPLAY AO VIVO' : 'SÉRIE A AO VIVO', bg: '#14532D', fg: '#FDE047' },
+    { label: isReplay ? 'REPLAY AO VIVO' : isQuadra ? 'QUADRA 5v5 AO VIVO' : 'SÉRIE A AO VIVO', bg: isQuadra ? '#1E3A8A' : '#14532D', fg: '#FDE047' },
     { label: awayClub.shortName.toUpperCase(), bg: '#0F172A', fg: '#FFFFFF' },
-    { label: 'FUTEBOL DE BOTÃO', bg: '#064E3B', fg: '#A7F3D0' },
+    { label: isQuadra ? 'FUTSAL DE BOTÃO' : 'FUTEBOL DE BOTÃO', bg: '#064E3B', fg: '#A7F3D0' },
   ];
   ads.forEach((ad, i) => {
     const x0 = i * 20;
@@ -456,8 +458,8 @@ export function drawStadiumAndPitch25D(
     ctx.fillText(ad.label, cx, cy);
   });
 
-  // 3. Mowed Trapezoidal Turf Stripes
-  const stripes = 14;
+  // 3. Mowed Turf Stripes (Campo) or Futsal Court Boards (Quadra)
+  const stripes = isQuadra ? 10 : 14;
   for (let i = 0; i < stripes; i++) {
     const x0 = (i / stripes) * 100;
     const x1 = ((i + 1) / stripes) * 100;
@@ -472,11 +474,15 @@ export function drawStadiumAndPitch25D(
     ctx.lineTo(s2.sx, s2.sy);
     ctx.lineTo(s3.sx, s3.sy);
     ctx.closePath();
-    ctx.fillStyle = i % 2 === 0 ? '#15803D' : '#189347';
+    if (isQuadra) {
+      ctx.fillStyle = i % 2 === 0 ? '#1D4ED8' : '#1E40AF';
+    } else {
+      ctx.fillStyle = i % 2 === 0 ? '#15803D' : '#189347';
+    }
     ctx.fill();
   }
 
-  // Subtle turf radial spotlight sheen
+  // Subtle turf / court radial spotlight sheen
   const cMid = projectPitchPoint(50, 32, W, H, cam);
   const turfGlow = ctx.createRadialGradient(cMid.sx, cMid.sy, 20, cMid.sx, cMid.sy, W * 0.48);
   turfGlow.addColorStop(0, 'rgba(255,255,255,0.08)');
@@ -484,7 +490,7 @@ export function drawStadiumAndPitch25D(
   ctx.fillStyle = turfGlow;
   ctx.fillRect(0, 0, W, H);
 
-  // 4. Perspective Pitch Markings
+  // 4. Perspective Pitch / Court Markings
   const drawPoly = (pts: [number, number][], close = false) => {
     ctx.beginPath();
     pts.forEach(([x, y], idx) => {
@@ -496,19 +502,20 @@ export function drawStadiumAndPitch25D(
     ctx.stroke();
   };
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
   ctx.lineWidth = 2.1 * cam.zoom;
 
-  // Outer pitch boundary
+  // Outer pitch/court boundary
   drawPoly([[0, 0], [100, 0], [100, 64], [0, 64]], true);
   // Halfway line
   drawPoly([[50, 0], [50, 64]]);
 
   // Center circle in perspective
+  const circleRadius = isQuadra ? 7.8 : 9.5;
   const circlePts: [number, number][] = [];
   for (let a = 0; a <= 32; a++) {
     const ang = (a / 32) * Math.PI * 2;
-    circlePts.push([50 + Math.cos(ang) * 9.5, 32 + Math.sin(ang) * 9.5]);
+    circlePts.push([50 + Math.cos(ang) * circleRadius, 32 + Math.sin(ang) * circleRadius]);
   }
   drawPoly(circlePts, true);
 
@@ -518,45 +525,70 @@ export function drawStadiumAndPitch25D(
   ctx.ellipse(cMid.sx, cMid.sy, 3.6 * cMid.scale, 2.4 * cMid.scale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Left & Right Penalty Boxes + 6-yard Boxes + Penalty Spots + Arcs
-  drawPoly([[0, 13.8], [16.5, 13.8], [16.5, 50.2], [0, 50.2]]);
-  drawPoly([[100, 13.8], [83.5, 13.8], [83.5, 50.2], [100, 50.2]]);
-  drawPoly([[0, 22.8], [5.5, 22.8], [5.5, 41.2], [0, 41.2]]);
-  drawPoly([[100, 22.8], [94.5, 22.8], [94.5, 41.2], [100, 41.2]]);
-
-  const pSpotL = projectPitchPoint(11.5, 32, W, H, cam);
-  const pSpotR = projectPitchPoint(88.5, 32, W, H, cam);
-  [pSpotL, pSpotR].forEach((sp) => {
-    ctx.beginPath();
-    ctx.ellipse(sp.sx, sp.sy, 3 * sp.scale, 2 * sp.scale, 0, 0, Math.PI * 2);
-    ctx.fill();
-  });
-
-  // Penalty D-arcs
-  const leftArc: [number, number][] = [];
-  const rightArc: [number, number][] = [];
-  for (let i = -8; i <= 8; i++) {
-    const ang = (i / 8) * 0.92;
-    leftArc.push([11.5 + Math.cos(ang) * 9.2, 32 + Math.sin(ang) * 9.2]);
-    rightArc.push([88.5 - Math.cos(ang) * 9.2, 32 + Math.sin(ang) * 9.2]);
-  }
-  drawPoly(leftArc.filter(([x]) => x >= 16.5));
-  drawPoly(rightArc.filter(([x]) => x <= 83.5));
-
-  // Corner arcs
-  [
-    [0, 0, 0, Math.PI / 2],
-    [100, 0, Math.PI / 2, Math.PI],
-    [100, 64, Math.PI, Math.PI * 1.5],
-    [0, 64, Math.PI * 1.5, Math.PI * 2],
-  ].forEach(([cx, cy, a0, a1]) => {
-    const pts: [number, number][] = [];
-    for (let i = 0; i <= 6; i++) {
-      const a = lerp(a0, a1, i / 6);
-      pts.push([cx + Math.cos(a) * 1.8, cy + Math.sin(a) * 1.8]);
+  if (isQuadra) {
+    // Quadra D-shaped goalkeeper areas
+    const leftQuadraArc: [number, number][] = [[0, 14]];
+    const rightQuadraArc: [number, number][] = [[100, 14]];
+    for (let i = -10; i <= 10; i++) {
+      const ang = (i / 10) * (Math.PI / 2);
+      leftQuadraArc.push([Math.cos(ang) * 14.5, 32 + Math.sin(ang) * 18]);
+      rightQuadraArc.push([100 - Math.cos(ang) * 14.5, 32 + Math.sin(ang) * 18]);
     }
-    drawPoly(pts);
-  });
+    leftQuadraArc.push([0, 50]);
+    rightQuadraArc.push([100, 50]);
+    drawPoly(leftQuadraArc);
+    drawPoly(rightQuadraArc);
+
+    const pSpotL = projectPitchPoint(12, 32, W, H, cam);
+    const pSpotR = projectPitchPoint(88, 32, W, H, cam);
+    const pSecL = projectPitchPoint(20, 32, W, H, cam);
+    const pSecR = projectPitchPoint(80, 32, W, H, cam);
+    [pSpotL, pSpotR, pSecL, pSecR].forEach((sp) => {
+      ctx.beginPath();
+      ctx.ellipse(sp.sx, sp.sy, 2.8 * sp.scale, 1.9 * sp.scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  } else {
+    // Left & Right Penalty Boxes + 6-yard Boxes + Penalty Spots + Arcs
+    drawPoly([[0, 13.8], [16.5, 13.8], [16.5, 50.2], [0, 50.2]]);
+    drawPoly([[100, 13.8], [83.5, 13.8], [83.5, 50.2], [100, 50.2]]);
+    drawPoly([[0, 22.8], [5.5, 22.8], [5.5, 41.2], [0, 41.2]]);
+    drawPoly([[100, 22.8], [94.5, 22.8], [94.5, 41.2], [100, 41.2]]);
+
+    const pSpotL = projectPitchPoint(11.5, 32, W, H, cam);
+    const pSpotR = projectPitchPoint(88.5, 32, W, H, cam);
+    [pSpotL, pSpotR].forEach((sp) => {
+      ctx.beginPath();
+      ctx.ellipse(sp.sx, sp.sy, 3 * sp.scale, 2 * sp.scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Penalty D-arcs
+    const leftArc: [number, number][] = [];
+    const rightArc: [number, number][] = [];
+    for (let i = -8; i <= 8; i++) {
+      const ang = (i / 8) * 0.92;
+      leftArc.push([11.5 + Math.cos(ang) * 9.2, 32 + Math.sin(ang) * 9.2]);
+      rightArc.push([88.5 - Math.cos(ang) * 9.2, 32 + Math.sin(ang) * 9.2]);
+    }
+    drawPoly(leftArc.filter(([x]) => x >= 16.5));
+    drawPoly(rightArc.filter(([x]) => x <= 83.5));
+
+    // Corner arcs
+    [
+      [0, 0, 0, Math.PI / 2],
+      [100, 0, Math.PI / 2, Math.PI],
+      [100, 64, Math.PI, Math.PI * 1.5],
+      [0, 64, Math.PI * 1.5, Math.PI * 2],
+    ].forEach(([cx, cy, a0, a1]) => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i <= 6; i++) {
+        const a = lerp(a0, a1, i / 6);
+        pts.push([cx + Math.cos(a) * 1.8, cy + Math.sin(a) * 1.8]);
+      }
+      drawPoly(pts);
+    });
+  }
 
   // 5. 2.5D Shadowed Goals & Nets
   drawGoal25D(ctx, 'LEFT', W, H, cam);

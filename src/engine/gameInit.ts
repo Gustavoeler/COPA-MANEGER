@@ -2,21 +2,21 @@ import { getBotPresetsForRoom } from '../data/botClubs';
 import { createRoomPlayerPool } from '../data/realPlayers';
 import {
   AdminConfig,
-  AuctionLot,
   Club,
   GameState,
-  Player,
   Room,
   SponsorDeal,
   TacticalInstructions,
-  TransferListing,
+  TeamMode,
   UserCodeEntry,
 } from '../types/game';
-import { generateRoomSchedule } from './schedule';
-import { autoPickLineup, DEFAULT_INSTRUCTIONS } from './tactics';
+import { createCardAuctionState } from './cardAuction';
+import { DEFAULT_DRAFT_CONFIG } from './draftPacks';
+import { DEFAULT_ROUND_TIMES, generateRoomSchedule } from './schedule';
+import { DEFAULT_INSTRUCTIONS, getTeamModeRules, normalizeFormationForMode } from './tactics';
 
 export const MIN_SQUAD_SIZE = 18;
-export const MARKET_WINDOW_SECONDS = 13 * 3600; // 20h às 09h = 13 horas
+export const MARKET_WINDOW_SECONDS = 12 * 3600; // 20h às 08h do dia seguinte (Horário de Brasília) = 12 horas
 
 export const AVAILABLE_SPONSORS: SponsorDeal[] = [
   {
@@ -43,9 +43,20 @@ export const AVAILABLE_SPONSORS: SponsorDeal[] = [
 ];
 
 export const DEFAULT_ADMIN_CONFIG: AdminConfig = {
-  initialBudget: 180, // R$ 180M
-  matchDurationMinutes: 6, // 5-10 min configurable
-  auctionDurationMinutes: 45, // 45 min auction
+  initialBudget: 180,
+  matchDurationMinutes: 5,
+  auctionDurationMinutes: 20,
+  defaultTeamMode: '11v11',
+  defaultMaxClubs: 12,
+  auctionCardsPerPlayer: 11,
+  roundsPerDay: 6,
+  roundTimes: [...DEFAULT_ROUND_TIMES],
+  marketOpenTime: '20:00',
+  marketCloseTime: '08:00',
+  marketFrequencyRounds: 6,
+  trainingRoundsPerOvr: 2,
+  whatsappLink: '',
+  draftConfig: { ...DEFAULT_DRAFT_CONFIG },
   prizes: {
     firstPlace: 25,
     secondPlace: 16,
@@ -55,22 +66,13 @@ export const DEFAULT_ADMIN_CONFIG: AdminConfig = {
 };
 
 export const INITIAL_USER_CODES: UserCodeEntry[] = [
-  { code: 'CRAQUE-101', playerName: 'Você (Técnico 1)', roomId: 1, clubId: 'r1-user', teamCreated: false },
-  { code: 'MISTER-202', playerName: 'Convidado Sala 2', roomId: 2, clubId: 'r2-user', teamCreated: false },
-  { code: 'TACTIC-303', playerName: 'Convidado Sala 3', roomId: 3, clubId: 'r3-user', teamCreated: false },
-  { code: 'GOLACO-404', playerName: 'Convidado Sala 4', roomId: 4, clubId: 'r4-user', teamCreated: false },
-  { code: 'LIBERTA-505', playerName: 'Convidado Sala 5', roomId: 5, clubId: 'r5-user', teamCreated: false },
-  { code: 'CAMPEAO-606', playerName: 'Convidado Sala 6', roomId: 6, clubId: 'r6-user', teamCreated: false },
+  { code: 'CRA-101-BR1', playerName: 'Você (Técnico 1)', roomId: 1, clubId: 'r1-user', teamCreated: false },
+  { code: 'MIS-202-BR2', playerName: 'Convidado Sala 2', roomId: 2, clubId: 'r2-user', teamCreated: false },
+  { code: 'TAC-303-BR3', playerName: 'Convidado Sala 3', roomId: 3, clubId: 'r3-user', teamCreated: false },
+  { code: 'GOL-404-BR4', playerName: 'Convidado Sala 4', roomId: 4, clubId: 'r4-user', teamCreated: false },
+  { code: 'LIB-505-BR5', playerName: 'Convidado Sala 5', roomId: 5, clubId: 'r5-user', teamCreated: false },
+  { code: 'CAM-606-BR6', playerName: 'Convidado Sala 6', roomId: 6, clubId: 'r6-user', teamCreated: false },
 ];
-
-function shuffleArray<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
 
 function buildBotInstructions(idx: number): TacticalInstructions {
   return {
@@ -82,44 +84,36 @@ function buildBotInstructions(idx: number): TacticalInstructions {
 }
 
 /**
- * Gives every club a balanced base squad of 15 real players for immediate playability,
- * while reserving 30 stars & bargains for the Initial Auction + Transfer Market pool.
- * At auction end, clubs with < MIN_SQUAD_SIZE automatically receive leftover players.
+ * Monta uma sala de 12 clubes pronta para a Formação de Elenco:
+ * 1) Draft por turnos (Snake, 20-30s por escolha)
+ * 2) Pacotes sorteados com garantia de posições e teto de raridades
+ * 3) Mercado diário (20h às 08h Horário de Brasília) aberto após a última rodada do dia
  */
-function buildRoomWithPlayers(
+export function buildRoomWithPlayers(
   roomId: number,
   config: AdminConfig,
-  startHourOffset: number
+  startHourOffset: number,
+  customName?: string,
+  draftDateTimeIso?: string,
+  opts?: {
+    numClubs?: number;
+    teamMode?: TeamMode;
+    auctionCardsPerPlayer?: number;
+  }
 ): Room {
-  const pool = createRoomPlayerPool(roomId);
-  const gks = shuffleArray(pool.filter((p) => p.position === 'GK'));
-  const defs = shuffleArray(pool.filter((p) => p.position === 'DEF'));
-  const mids = shuffleArray(pool.filter((p) => p.position === 'MID'));
-  const atts = shuffleArray(pool.filter((p) => p.position === 'ATT'));
+  const numClubs = Math.min(12, Math.max(4, Math.round(opts?.numClubs ?? config.defaultMaxClubs ?? 12)));
+  const teamMode: TeamMode = opts?.teamMode ?? config.defaultTeamMode ?? '11v11';
+  const cardsPerPlayer = Math.max(
+    3,
+    Math.min(25, Math.round(opts?.auctionCardsPerPlayer ?? config.auctionCardsPerPlayer ?? 11))
+  );
+  const modeRules = getTeamModeRules(teamMode);
 
-  // Reserve top stars & diverse players for the Initial Auction (30 players) and Market (remaining)
-  const auctionPool: Player[] = [
-    ...gks.splice(0, 4),
-    ...defs.splice(0, 8),
-    ...mids.splice(0, 9),
-    ...atts.splice(0, 9),
-  ].sort((a, b) => b.overall - a.overall);
-
-  const botPresets = getBotPresetsForRoom(roomId);
+  const pool = createRoomPlayerPool(roomId, numClubs * cardsPerPlayer + 24);
+  const botPresets = getBotPresetsForRoom(roomId).slice(0, numClubs - 1);
   const clubs: Club[] = [];
 
-  // User club slot (index 0)
-  const userStarterBase: Player[] = [
-    ...gks.splice(0, 1),
-    ...defs.splice(0, 5),
-    ...mids.splice(0, 5),
-    ...atts.splice(0, 4),
-  ];
-
   const userClubId = `r${roomId}-user`;
-  userStarterBase.forEach((p) => (p.ownerClubId = userClubId));
-  const userLineup = autoPickLineup(userStarterBase, '4-3-3');
-
   clubs.push({
     id: userClubId,
     roomId,
@@ -155,12 +149,13 @@ function buildRoomWithPlayers(
     budget: config.initialBudget,
     morale: 80,
     sponsor: null,
-    formation: '4-3-3',
+    teamMode,
+    formation: modeRules.defaultFormation,
     style: 'Equilibrado',
     instructions: { ...DEFAULT_INSTRUCTIONS },
-    starters: userLineup.starters,
-    bench: userLineup.bench,
-    players: userStarterBase,
+    starters: [],
+    bench: [],
+    players: [],
     activeScouts: [],
     played: 0,
     wins: 0,
@@ -173,18 +168,8 @@ function buildRoomWithPlayers(
     redCardsTotal: 0,
   });
 
-  // 11 Bot Clubs
   botPresets.forEach((preset, idx) => {
     const botId = `r${roomId}-bot${idx + 1}`;
-    const squad: Player[] = [
-      ...gks.splice(0, 1),
-      ...defs.splice(0, 5),
-      ...mids.splice(0, 5),
-      ...atts.splice(0, 4),
-    ];
-    squad.forEach((p) => (p.ownerClubId = botId));
-    const lineup = autoPickLineup(squad, preset.formation);
-
     clubs.push({
       id: botId,
       roomId,
@@ -197,12 +182,13 @@ function buildRoomWithPlayers(
       budget: config.initialBudget,
       morale: 76,
       sponsor: AVAILABLE_SPONSORS[idx % AVAILABLE_SPONSORS.length],
-      formation: preset.formation,
+      teamMode,
+      formation: normalizeFormationForMode(preset.formation, teamMode),
       style: preset.style,
       instructions: buildBotInstructions(idx),
-      starters: lineup.starters,
-      bench: lineup.bench,
-      players: squad,
+      starters: [],
+      bench: [],
+      players: [],
       activeScouts: [],
       played: 0,
       wins: 0,
@@ -216,91 +202,42 @@ function buildRoomWithPlayers(
     });
   });
 
-  // Remaining unassigned players go to Transfer Market open auction pool
-  const leftoverPlayers = [...gks, ...defs, ...mids, ...atts];
-  const transferMarket: TransferListing[] = leftoverPlayers.map((p, i) => {
-    const openingBid = Math.max(3, Math.round(p.marketValue * 0.85 * 10) / 10);
-    return {
-      id: `r${roomId}-mkt-${i + 1}`,
-      player: p,
-      sellerClubId: null,
-      sellerClubName: 'Sem clube (Sistema)',
-      askingPrice: openingBid,
-      isUserListed: false,
-      currentBid: openingBid,
-      highestBidderClubId: null,
-      highestBidderName: null,
-      bidHistory: [],
-    };
-  });
+  const auction = createCardAuctionState(clubs, pool, cardsPerPlayer, teamMode);
+  const roundTimes =
+    config.roundTimes && config.roundTimes.length > 0 ? config.roundTimes : DEFAULT_ROUND_TIMES;
+  const roundsPerDay = Math.max(1, config.roundsPerDay || 6);
+  const activeTimes = roundTimes.slice(0, roundsPerDay);
 
-  // Bot club players listed for offers
-  clubs
-    .filter((c) => c.isBot)
-    .forEach((bot) => {
-      const surplus = bot.players.find((p) => !bot.starters.includes(p.id));
-      if (surplus) {
-        const refPrice = Math.round(surplus.marketValue * 1.05 * 10) / 10;
-        transferMarket.push({
-          id: `r${roomId}-botlist-${bot.id}-${surplus.id}`,
-          player: surplus,
-          sellerClubId: bot.id,
-          sellerClubName: bot.shortName,
-          askingPrice: refPrice,
-          isUserListed: true,
-          currentBid: refPrice,
-          highestBidderClubId: null,
-          highestBidderName: null,
-          bidHistory: [],
-        });
-      }
-    });
-
-  const lots: AuctionLot[] = auctionPool.map((p) => ({
-    player: p,
-    currentBid: Math.max(4, Math.round(p.marketValue * 0.55)),
-    highestBidderClubId: null,
-    highestBidderName: null,
-    minIncrement: p.overall >= 87 ? 3 : 2,
-    bidsCount: 0,
-    bidHistory: [],
-  }));
-
-  const startHour = 10 + startHourOffset;
-  const startLabel = `Hoje · ${String(startHour % 24).padStart(2, '0')}:00`;
+  const startLabel = `${activeTimes[0] || '09:00'}–${activeTimes[activeTimes.length - 1] || '19:00'} (Horário de Brasília)`;
+  const draftStartLabel = `${String((20 + startHourOffset) % 24).padStart(2, '0')}:00 (Horário de Brasília)`;
 
   return {
     id: roomId,
-    name: `Sala ${roomId}`,
+    name: customName || `Sala ${roomId}`,
+    teamMode,
+    maxClubs: numClubs,
+    auctionCardsPerPlayer: cardsPerPlayer,
     startTime: startLabel,
-    auctionStartTime: `Hoje · ${String((startHour - 1 + 24) % 24).padStart(2, '0')}:15`,
+    auctionStartTime: draftStartLabel,
+    draftDateTimeIso: draftDateTimeIso || new Date(Date.now() + startHourOffset * 3600 * 1000).toISOString(),
+    wizardStatus: 'Leilão agendado',
     status: 'AUCTION',
     currentRound: 1,
     currentSlotIndex: 0,
     marketOpenOverride: null,
     marketRemainingSeconds: MARKET_WINDOW_SECONDS,
     clubs,
-    matches: generateRoomSchedule(roomId, clubs),
-    auction: {
-      status: 'ACTIVE',
-      remainingSeconds: config.auctionDurationMinutes * 60,
-      lotRemainingSeconds: 5,
-      currentLotIndex: 0,
-      lots,
-      unsoldLots: [],
-      completedLots: 0,
-      lastSoldBanner: null,
-      log: [`Leilão aberto com ${lots.length} craques · Cronômetro de 5s por jogador!`],
-    },
-    transferMarket,
+    matches: generateRoomSchedule(roomId, clubs, activeTimes),
+    auction,
+    transferMarket: [],
     marketOffers: [],
     chatMessages: [
       {
         id: `chat-init-${roomId}`,
         senderClubId: 'system',
         senderTag: 'SALA',
-        senderName: `Sala ${roomId}`,
-        text: `Bem-vindos à Sala ${roomId}! O leilão inicial já está aberto com cronômetro de 5s por jogador.`,
+        senderName: customName || `Sala ${roomId}`,
+        text: `Bem-vindos à ${customName || `Sala ${roomId}`}! Modo ${modeRules.shortLabel} · ${clubs.length} clubes × ${cardsPerPlayer} cartinhas = ${auction.lots.length} jogadores no leilão 1 a 1!`,
         timestamp: 'Agora',
         isSystem: true,
       },
@@ -309,7 +246,15 @@ function buildRoomWithPlayers(
 }
 
 export function createInitialGameState(): GameState {
-  const adminConfig = { ...DEFAULT_ADMIN_CONFIG, prizes: { ...DEFAULT_ADMIN_CONFIG.prizes } };
+  const adminConfig: AdminConfig = {
+    ...DEFAULT_ADMIN_CONFIG,
+    roundTimes: [...DEFAULT_ADMIN_CONFIG.roundTimes],
+    draftConfig: {
+      ...DEFAULT_DRAFT_CONFIG,
+      rarityWeights: { ...DEFAULT_DRAFT_CONFIG.rarityWeights },
+    },
+    prizes: { ...DEFAULT_ADMIN_CONFIG.prizes },
+  };
   const rooms: Room[] = [1, 2, 3, 4, 5, 6].map((roomId) =>
     buildRoomWithPlayers(roomId, adminConfig, roomId - 1)
   );
@@ -322,6 +267,7 @@ export function createInitialGameState(): GameState {
       status: 'LOCKED',
       currentGroupRound: 1,
       groups: [],
+      directQfClubIds: [],
       playoffMatches: [],
       qfMatches: [],
       sfMatches: [],
@@ -331,18 +277,24 @@ export function createInitialGameState(): GameState {
     },
     activeCode: null,
     isAdminMode: false,
+    gameMode: 'OFFICIAL',
   };
 }
 
-export function isTransferMarketOpen(room: Room): boolean {
+/**
+ * Mercado abre 1x por dia após a última rodada do dia (padrão a cada 6 rodadas, das 20h às 08h Brasília).
+ * Ou seja, após concluir a rodada 6 (quando currentRound avança para 7), rodada 12 (avanca p/ 13), rodada 18 (19), etc.
+ */
+export function isTransferMarketOpen(room: Room, adminConfig?: AdminConfig): boolean {
+  if (room.auction && room.auction.status !== 'FINISHED') return false;
+  if (room.draft && room.draft.phase !== 'FINISHED') return false;
   if (room.marketOpenOverride !== null) return room.marketOpenOverride;
-  return room.currentRound % 3 === 0;
+  if (room.status === 'FINISHED') return false;
+  const freq = Math.max(1, adminConfig?.marketFrequencyRounds ?? adminConfig?.roundsPerDay ?? 6);
+  if (freq === 1) return true;
+  return room.currentRound > 1 && (room.currentRound - 1) % freq === 0;
 }
 
-/**
- * Finds an available club slot inside a room for a new or reassigned human access code.
- * Supports up to 12 distinct human managers per room without colliding on the same club.
- */
 export function allocateClubSlotInRoom(
   room: Room,
   userCodes: UserCodeEntry[],

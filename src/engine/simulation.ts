@@ -1,6 +1,6 @@
 import { Club, Match, MatchEvent, MatchStats, Player } from '../types/game';
 import { calculateMarketValue, generateYouthProspect } from '../data/realPlayers';
-import { autoPickLineup, computeClubStrength, isPlayerAvailable, PLAYING_STYLES } from './tactics';
+import { autoPickLineup, computeClubStrength, getTeamModeRules, isPlayerAvailable, PLAYING_STYLES } from './tactics';
 
 function pickWeightedPlayer(players: Player[], preferPositions: string[]): Player | undefined {
   const pool = players.filter((p) => preferPositions.includes(p.position));
@@ -35,16 +35,17 @@ export interface SimulatedMatchOutput {
 }
 
 function resolveAvailableStarters(club: Club): Player[] {
+  const { starterCount } = getTeamModeRules(club.teamMode);
   const active = club.starters
     .map((id) => club.players.find((p) => p.id === id))
     .filter((p): p is Player => Boolean(p))
     .filter((p) => isPlayerAvailable(p));
-  if (active.length >= 11) return active.slice(0, 11);
+  if (active.length >= starterCount) return active.slice(0, starterCount);
 
   const used = new Set(active.map((p) => p.id));
-  const fallbackIds = autoPickLineup(club.players, club.formation).starters;
+  const fallbackIds = autoPickLineup(club.players, club.formation, club.teamMode).starters;
   for (const id of fallbackIds) {
-    if (active.length >= 11) break;
+    if (active.length >= starterCount) break;
     if (!used.has(id)) {
       const pl = club.players.find((p) => p.id === id);
       if (pl && isPlayerAvailable(pl)) {
@@ -54,7 +55,7 @@ function resolveAvailableStarters(club: Club): Player[] {
     }
   }
   if (active.length > 0) return active;
-  return club.players.slice(0, Math.min(11, club.players.length));
+  return club.players.slice(0, Math.min(starterCount, club.players.length));
 }
 
 /**
@@ -230,7 +231,7 @@ export function simulateMatchInstant(homeClub: Club, awayClub: Club): SimulatedM
       const pool = injuredClub.id === homeClub.id ? homeStarters : awayStarters;
       const p = pickWeightedPlayer(pool, ['ATT', 'MID', 'DEF']);
       if (p && p.injuredMatches === 0) {
-        const dur = 1 + Math.floor(Math.random() * 2);
+        const dur = 1 + Math.floor(Math.random() * 3);
         p.injuredMatches = dur;
         events.push({
           minute,
@@ -371,7 +372,7 @@ export function advanceClubPostRound(club: Club): void {
 
   // Re-pick valid lineup automatically for bots (and ensure user lineup has no suspended/injured if possible)
   if (club.isBot) {
-    const picked = autoPickLineup(club.players, club.formation);
+    const picked = autoPickLineup(club.players, club.formation, club.teamMode);
     club.starters = picked.starters;
     club.bench = picked.bench;
   }

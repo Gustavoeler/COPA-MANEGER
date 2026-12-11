@@ -33,7 +33,8 @@ import {
 } from '../types/game';
 import {
   DEFAULT_INSTRUCTIONS,
-  FORMATIONS_LIST,
+  getFormationsForMode,
+  getTeamModeRules,
   STYLES_LIST,
 } from '../engine/tactics';
 import {
@@ -669,7 +670,8 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
 
   const handleMakeSub = (benchPlayerId: string) => {
     ensureAudioStarted();
-    if (!subOutId || subsUsed >= 5) return;
+    const maxSubs = getTeamModeRules(controlledClub.teamMode).maxReserves;
+    if (!subOutId || subsUsed >= maxSubs) return;
     const targetSetter = userIsAway ? setLiveAway : setLiveHome;
     const outIdx = controlledClub.starters.indexOf(subOutId);
     const outPlayer = controlledClub.players.find((p) => p.id === subOutId);
@@ -838,25 +840,27 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 sm:gap-5 flex-1 min-w-[260px]">
-            <div className="flex items-center gap-2.5 flex-1 justify-end text-right min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4 w-full lg:flex-1 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 justify-end text-right min-w-0">
               <div className="min-w-0">
-                <div className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                <div className="text-xs sm:text-base font-extrabold text-slate-900 truncate">
                   {liveHome.shortName}
                 </div>
-                <div className="text-[11px] font-semibold text-slate-500">
+                <div className="hidden sm:block text-[11px] font-semibold text-slate-500">
                   {liveHome.formation} · {liveHome.style}
                 </div>
               </div>
-              <CrestSvg crest={liveHome.crest} tag={liveHome.tag} size={44} />
+              <div className="shrink-0">
+                <CrestSvg crest={liveHome.crest} tag={liveHome.tag} size={34} />
+              </div>
             </div>
 
-            <div className="px-4 py-2 rounded-2xl bg-emerald-700 text-white text-center shrink-0 shadow-sm min-w-[112px]">
-              <div className="text-2xl sm:text-3xl font-mono font-extrabold tabular-nums leading-none">
+            <div className="px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-emerald-700 text-white text-center shrink-0 shadow-sm min-w-[84px] sm:min-w-[112px]">
+              <div className="text-xl sm:text-3xl font-mono font-extrabold tabular-nums leading-none">
                 {homeGoals} - {awayGoals}
               </div>
-              <div className="text-[11px] font-mono font-bold text-emerald-200 mt-1 tabular-nums">
+              <div className="text-[10px] sm:text-[11px] font-mono font-bold text-emerald-200 mt-1 tabular-nums">
                 {finished
                   ? 'FIM DE JOGO'
                   : isHalftime
@@ -865,27 +869,29 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 flex-1 min-w-0">
-              <CrestSvg crest={liveAway.crest} tag={liveAway.tag} size={44} />
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+              <div className="shrink-0">
+                <CrestSvg crest={liveAway.crest} tag={liveAway.tag} size={34} />
+              </div>
               <div className="min-w-0">
-                <div className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                <div className="text-xs sm:text-base font-extrabold text-slate-900 truncate">
                   {liveAway.shortName}
                 </div>
-                <div className="text-[11px] font-semibold text-slate-500">
+                <div className="hidden sm:block text-[11px] font-semibold text-slate-500">
                   {liveAway.formation} · {liveAway.style}
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center lg:justify-end gap-1.5 sm:gap-2">
             {!finished ? (
               <>
                 <button
                   type="button"
                   onClick={() => setPaused(!paused)}
                   disabled={isHalftime}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+                  className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5"
                 >
                   {paused ? (
                     <Play className="w-4 h-4 text-emerald-600" />
@@ -915,7 +921,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
                 <button
                   type="button"
                   onClick={handleInstantFinish}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5"
+                  className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5"
                 >
                   <FastForward className="w-4 h-4" />
                   <span>Resumo</span>
@@ -962,7 +968,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
                   if (v > 0 && muted) setMuted(false);
                 }}
                 aria-label="Volume"
-                className="w-16 accent-emerald-600 cursor-pointer"
+                className="w-12 sm:w-16 accent-emerald-600 cursor-pointer"
               />
               <button
                 type="button"
@@ -1358,7 +1364,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-5 gap-2 text-center pt-0.5">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 text-center pt-0.5">
               <div>
                 <div className="text-[10px] font-semibold text-slate-500 uppercase">Posse</div>
                 <div className="text-xs sm:text-sm font-mono font-extrabold text-slate-900 tabular-nums">
@@ -1429,7 +1435,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
                     coachTab === 'SUBS' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'
                   }`}
                 >
-                  <span>Subs ({subsUsed}/5)</span>
+                  <span>Subs ({subsUsed}/{getTeamModeRules(controlledClub.teamMode).maxReserves})</span>
                   {tiredStarters.length > 0 && (
                     <span className="w-2 h-2 rounded-full bg-red-500" />
                   )}
@@ -1477,7 +1483,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
                         onChange={(e) => handleUserFormationChange(e.target.value as Formation)}
                         className="w-full min-h-[36px] bg-slate-50 border border-slate-300 rounded-xl px-2 py-1 text-xs font-mono font-bold text-slate-900"
                       >
-                        {FORMATIONS_LIST.map((f) => (
+                        {getFormationsForMode(controlledClub.teamMode).map((f) => (
                           <option key={f} value={f}>{f}</option>
                         ))}
                       </select>
@@ -1588,7 +1594,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
 
               {coachTab === 'SUBS' && (
                 <div className="space-y-3">
-                  {tiredStarters.length > 0 && subsUsed < 5 && (
+                  {tiredStarters.length > 0 && subsUsed < getTeamModeRules(controlledClub.teamMode).maxReserves && (
                     <div className="p-2.5 rounded-2xl bg-red-50 border border-red-200 space-y-1.5">
                       <div className="flex items-center gap-1.5 text-xs font-extrabold text-red-700">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -1660,7 +1666,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
                         <button
                           key={bp.id}
                           type="button"
-                          disabled={subsUsed >= 5}
+                          disabled={subsUsed >= getTeamModeRules(controlledClub.teamMode).maxReserves}
                           onClick={() => handleMakeSub(bp.id)}
                           className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-left text-xs font-bold text-emerald-950 flex items-center justify-between gap-2"
                         >
@@ -1681,7 +1687,7 @@ export const LiveMatchView: React.FC<LiveMatchViewProps> = ({
                 <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
                   {events.length === 0 ? (
                     <p className="text-slate-500">
-                      Os 22 botões em movimento! Toque e jogadas reais acontecendo em campo.
+                      Os {getTeamModeRules(controlledClub.teamMode).starterCount * 2} botões em movimento! Toque e jogadas reais acontecendo em {controlledClub.teamMode === '5v5' ? 'quadra' : 'campo'}.
                     </p>
                   ) : (
                     events.map((ev, i) => (

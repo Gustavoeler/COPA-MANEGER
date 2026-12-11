@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Home,
   Users,
+  CalendarDays,
   ArrowLeftRight,
   Table2,
   Menu,
@@ -11,6 +12,10 @@ import {
   Palette,
   LogOut,
   X,
+  Plus,
+  Copy,
+  Check,
+  ArrowRight,
 } from 'lucide-react';
 import {
   AdminConfig,
@@ -26,23 +31,32 @@ import {
   MarketOffer,
   Match,
   MatchEvent,
-  MatchSlotTime,
   MatchStats,
   PlayingStyle,
   Room,
   SponsorDeal,
   TacticalInstructions,
+  TeamMode,
 } from './types/game';
 import {
   allocateClubSlotInRoom,
+  buildRoomWithPlayers,
   createInitialGameState,
   getClubAvailableBudget,
   isTransferMarketOpen,
   MARKET_WINDOW_SECONDS,
-  MIN_SQUAD_SIZE,
 } from './engine/gameInit';
 import {
+  finishRemainingCardAuction,
+  placeAuctionCardBid,
+  skipAuctionCard,
+  tickCardAuctionTimer,
+} from './engine/cardAuction';
+import {
+  buildLibertadoresPlayoffs,
+  buildLibertadoresQuarterfinals,
   createLibertadoresFromRooms,
+  getRoomTotalRounds,
   sortLibGroupStandings,
 } from './engine/schedule';
 import {
@@ -50,23 +64,39 @@ import {
   applyMatchResultToStandings,
   simulateMatchInstant,
 } from './engine/simulation';
-import { autoPickLineup, isPlayerAvailable } from './engine/tactics';
+import { autoPickLineup, getTeamModeRules, isPlayerAvailable } from './engine/tactics';
 import { MODO_TESTE } from './config/appConfig';
+import {
+  AuthUserProfile,
+  createFriendRoom,
+  fetchPublicConfig,
+  fetchSessionMe,
+  joinPublicRoom,
+  logoutAccount,
+  PublicConfigResponse,
+  PublicRoomSummary,
+  saveUserTeamIdentity,
+} from './services/api';
+import { getCookieConsent } from './utils/consent';
 import { CrestSvg } from './components/CrestSvg';
-import { LoginScreen } from './components/LoginScreen';
+import { LoginScreen, QuickRoomModeOpts } from './components/LoginScreen';
 import { HomeView } from './components/HomeView';
 import { TeamBuilder } from './components/TeamBuilder';
 import { LeagueView } from './components/LeagueView';
-import { AuctionView } from './components/AuctionView';
+import { DraftPacksView } from './components/DraftPacksView';
 import { MarketView } from './components/MarketView';
 import { TacticsView } from './components/TacticsView';
 import { LiveMatchView } from './components/LiveMatchView';
 import { LibertadoresView } from './components/LibertadoresView';
 import { AdminModal } from './components/AdminModal';
+import { AdminAuthScreen } from './components/AdminAuthScreen';
+import { CookieBanner } from './components/CookieBanner';
+import { LegalDocKind, LegalModals } from './components/LegalModals';
 
 type AppTab =
   | 'home'
   | 'tactics'
+  | 'matches'
   | 'market'
   | 'league'
   | 'auction'
@@ -74,7 +104,7 @@ type AppTab =
   | 'builder'
   | 'live';
 
-const STORAGE_KEY = 'copamanager_state_v4';
+const STORAGE_KEY = 'copamanager_state_v5';
 const DEVICE_KEY = 'copamanager_device_id';
 
 function getOrCreateDeviceId(): string {
@@ -89,19 +119,27 @@ function getOrCreateDeviceId(): string {
   }
 }
 
+function isAdminLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.hash.toLowerCase().startsWith('#admin') ||
+    window.location.pathname.toLowerCase() === '/admin'
+  );
+}
+
 const DEFAULT_NOTIFICATIONS: GameNotification[] = [
   {
     id: 'n-1',
-    title: 'Leilão Inicial Aberto',
-    message: 'Dê lances nos craques antes que os bots fechem os melhores negócios.',
+    title: 'Leilão 1 a 1 de Cartinhas Liberado',
+    message: 'Cartinhas aparecem 1 a 1 com relógio de 3s. Dê lances de +1M, +5M ou +10M!',
     kind: 'auction',
     timestamp: 'Agora',
     read: false,
   },
   {
     id: 'n-2',
-    title: 'Horários das Partidas',
-    message: 'Os jogos acontecem em 3 faixas diárias: 10h, 15h e 19h (ou simule para testar).',
+    title: 'Horários de Brasília',
+    message: '6 rodadas por dia (09h, 11h, 13h, 15h, 17h e 19h). Mercado abre das 20h às 08h.',
     kind: 'match',
     timestamp: 'Hoje',
     read: false,
@@ -113,7 +151,7 @@ function loadSavedState(): GameState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as GameState;
-      if (parsed && Array.isArray(parsed.rooms) && parsed.rooms.length === 6) {
+      if (parsed && Array.isArray(parsed.rooms) && parsed.rooms.length >= 6) {
         return parsed;
       }
     }
@@ -154,7 +192,7 @@ function resolveMarketWindowInRoom(r: Room): { room: Room; wonCount: number } {
         winner.budget = Math.round((winner.budget - listing.currentBid) * 10) / 10;
         winner.players.push({ ...listing.player, ownerClubId: winner.id });
         if (winner.isBot) {
-          const picked = autoPickLineup(winner.players, winner.formation);
+          const picked = autoPickLineup(winner.players, winner.formation, winner.teamMode);
           winner.starters = picked.starters;
           winner.bench = picked.bench;
         }
@@ -175,16 +213,159 @@ function resolveMarketWindowInRoom(r: Room): { room: Room; wonCount: number } {
   };
 }
 
+function pickSixRoomsForLibertadores(rooms: Room[], activeRoomId: number): Room[] {
+  const base = rooms.slice(0, 6);
+  if (activeRoomId > 6) {
+    const custom = rooms.find((r) => r.id === activeRoomId);
+    if (custom && base.length >= 6) {
+      base[5] = custom;
+    }
+  }
+  return base;
+}
+
 export default function App() {
   const [game, setGame] = useState<GameState>(loadSavedState);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [liveMatch, setLiveMatch] = useState<Match | null>(null);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [showMoreSheet, setShowMoreSheet] = useState(false);
+  const [showRoomsModal, setShowRoomsModal] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [deviceId] = useState<string>(getOrCreateDeviceId);
 
-  const isTestMode = game.testMode ?? MODO_TESTE;
+  // Server auth & public config state
+  const [publicConfig, setPublicConfig] = useState<PublicConfigResponse | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
+  const [serverAdminAuth, setServerAdminAuth] = useState(false);
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(isAdminLocation);
+
+  // Legal & Cookie banner state
+  const [legalDoc, setLegalDoc] = useState<LegalDocKind>(null);
+  const [showCookieBanner, setShowCookieBanner] = useState<boolean>(() => !getCookieConsent());
+
+  // In-app Friends Room modal state
+  const [inAppFriendName, setInAppFriendName] = useState('');
+  const [inAppTeamMode, setInAppTeamMode] = useState<TeamMode>('11v11');
+  const [inAppMaxClubs, setInAppMaxClubs] = useState(12);
+  const [inAppCardsPerPlayer, setInAppCardsPerPlayer] = useState(11);
+  const [inAppJoinCode, setInAppJoinCode] = useState('');
+  const [inAppRoomBusy, setInAppRoomBusy] = useState(false);
+  const [inAppRoomMsg, setInAppRoomMsg] = useState('');
+  const [copiedRoomId, setCopiedRoomId] = useState<number | null>(null);
+
+  const isTestMode = publicConfig?.testMode ?? game.testMode ?? MODO_TESTE;
+  const whatsappLink = publicConfig?.whatsappLink ?? game.adminConfig.whatsappLink ?? '';
+  const prizeAmountReais = publicConfig?.realPrizeReais ?? 100;
+  const publicRooms = publicConfig?.customRooms ?? [];
+
+  const syncServerConfigIntoGame = useCallback((cfg: PublicConfigResponse) => {
+    setPublicConfig(cfg);
+    setGame((prev) => {
+      const nextAdminConfig: AdminConfig = {
+        ...prev.adminConfig,
+        initialBudget: cfg.initialBudget ?? prev.adminConfig.initialBudget,
+        matchDurationMinutes: cfg.matchDurationMinutes ?? prev.adminConfig.matchDurationMinutes,
+        roundsPerDay: cfg.roundsPerDay ?? prev.adminConfig.roundsPerDay,
+        roundTimes:
+          cfg.roundTimes && cfg.roundTimes.length > 0
+            ? cfg.roundTimes
+            : prev.adminConfig.roundTimes,
+        marketOpenTime: cfg.marketOpenTime ?? prev.adminConfig.marketOpenTime,
+        marketCloseTime: cfg.marketCloseTime ?? prev.adminConfig.marketCloseTime,
+        marketFrequencyRounds: cfg.marketFrequencyRounds ?? prev.adminConfig.marketFrequencyRounds,
+        trainingRoundsPerOvr: cfg.trainingRoundsPerOvr ?? prev.adminConfig.trainingRoundsPerOvr,
+        whatsappLink: cfg.whatsappLink ?? prev.adminConfig.whatsappLink,
+        defaultTeamMode: cfg.defaultTeamMode ?? prev.adminConfig.defaultTeamMode ?? '11v11',
+        defaultMaxClubs: cfg.defaultMaxClubs ?? prev.adminConfig.defaultMaxClubs ?? 12,
+        auctionCardsPerPlayer:
+          cfg.auctionCardsPerPlayer ?? prev.adminConfig.auctionCardsPerPlayer ?? 11,
+        prizes: cfg.prizes ?? prev.adminConfig.prizes,
+        draftConfig: {
+          pickSeconds: cfg.draftPickSeconds ?? 25,
+          picksPerClub: cfg.draftPicksPerClub ?? 4,
+          packsPerClub: cfg.packsPerClub ?? 5,
+          packSize: 6,
+          rarityWeights: cfg.rarityWeights ?? prev.adminConfig.draftConfig?.rarityWeights ?? {
+            bronze: 40,
+            prata: 35,
+            ouro: 17,
+            ouroEspecial: 7,
+            lendario: 1,
+          },
+        },
+      };
+
+      const nextRooms = [...prev.rooms];
+      (cfg.customRooms || []).forEach((pubRoom) => {
+        const existingIdx = nextRooms.findIndex((r) => r.id === pubRoom.id);
+        if (existingIdx === -1) {
+          nextRooms.push(
+            buildRoomWithPlayers(
+              pubRoom.id,
+              nextAdminConfig,
+              0,
+              pubRoom.name,
+              pubRoom.draftDateTimeIso,
+              {
+                numClubs: pubRoom.maxClubs,
+                teamMode: pubRoom.teamMode ?? nextAdminConfig.defaultTeamMode,
+                auctionCardsPerPlayer:
+                  pubRoom.auctionCardsPerPlayer ?? nextAdminConfig.auctionCardsPerPlayer,
+              }
+            )
+          );
+        } else if (nextRooms[existingIdx].name !== pubRoom.name) {
+          nextRooms[existingIdx] = {
+            ...nextRooms[existingIdx],
+            name: pubRoom.name,
+            draftDateTimeIso: pubRoom.draftDateTimeIso,
+          };
+        }
+      });
+
+      return {
+        ...prev,
+        testMode: cfg.testMode,
+        adminConfig: nextAdminConfig,
+        rooms: nextRooms,
+      };
+    });
+  }, []);
+
+  const refreshPublicConfig = useCallback(async () => {
+    try {
+      const cfg = await fetchPublicConfig();
+      syncServerConfigIntoGame(cfg);
+    } catch {
+      // Offline / fallback to local state
+    }
+  }, [syncServerConfigIntoGame]);
+
+  useEffect(() => {
+    refreshPublicConfig();
+    fetchSessionMe()
+      .then((res) => {
+        if (res.authenticated && res.role === 'admin') {
+          setServerAdminAuth(true);
+        } else if (res.authenticated && res.role === 'player' && res.user) {
+          setAuthUser(res.user);
+        }
+      })
+      .catch(() => undefined);
+  }, [refreshPublicConfig]);
+
+  useEffect(() => {
+    const onHashOrPop = () => {
+      setIsAdminRoute(isAdminLocation());
+    };
+    window.addEventListener('hashchange', onHashOrPop);
+    window.addEventListener('popstate', onHashOrPop);
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop);
+      window.removeEventListener('popstate', onHashOrPop);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -231,23 +412,160 @@ export default function App() {
     }
   }, [activeUserEntry]);
 
-  const handleStartTestMode = () => {
+  const enterCustomOrLocalRoom = (pubRoom: PublicRoomSummary) => {
+    setLoginError('');
+    setGame((prev) => {
+      const hasRoom = prev.rooms.some((r) => r.id === pubRoom.id);
+      const nextRooms = hasRoom
+        ? prev.rooms
+        : [
+            ...prev.rooms,
+            buildRoomWithPlayers(
+              pubRoom.id,
+              prev.adminConfig,
+              0,
+              pubRoom.name,
+              pubRoom.draftDateTimeIso,
+              {
+                numClubs: pubRoom.maxClubs,
+                teamMode: pubRoom.teamMode ?? prev.adminConfig.defaultTeamMode,
+                auctionCardsPerPlayer:
+                  pubRoom.auctionCardsPerPlayer ?? prev.adminConfig.auctionCardsPerPlayer,
+              }
+            ),
+          ];
+
+      const existingEntry = prev.userCodes.find(
+        (u) => u.roomId === pubRoom.id || u.code === pubRoom.roomCode
+      );
+      if (existingEntry) {
+        return {
+          ...prev,
+          rooms: nextRooms,
+          activeCode: existingEntry.code,
+          gameMode: pubRoom.kind === 'official' ? 'OFFICIAL' : 'TRAINING',
+          isAdminMode: false,
+        };
+      }
+
+      const targetRoom = nextRooms.find((r) => r.id === pubRoom.id) || nextRooms[0];
+      const clubId = `r${targetRoom.id}-user`;
+      const codeToUse = authUser?.teamCode || pubRoom.roomCode || `ROOM-${pubRoom.id}`;
+      const filteredCodes = prev.userCodes.filter((u) => u.code !== codeToUse);
+
+      return {
+        ...prev,
+        rooms: nextRooms,
+        activeCode: codeToUse,
+        gameMode: pubRoom.kind === 'official' ? 'OFFICIAL' : 'TRAINING',
+        isAdminMode: false,
+        userCodes: [
+          {
+            code: codeToUse,
+            playerName: authUser?.name || pubRoom.createdByName || 'Técnico',
+            roomId: targetRoom.id,
+            clubId,
+            teamCreated: Boolean(authUser?.teamName),
+            blocked: false,
+            claimedByDeviceId: deviceId,
+          },
+          ...filteredCodes,
+        ],
+      };
+    });
+
+    setShowRoomsModal(false);
+    setShowMoreSheet(false);
+    setActiveTab(authUser?.teamName ? 'home' : 'builder');
+  };
+
+  const handleStartTestMode = (opts?: QuickRoomModeOpts) => {
     const entry = game.userCodes[0];
     if (!entry) return;
     setLoginError('');
-    setGame((prev) => ({
-      ...prev,
-      activeCode: entry.code,
-      isAdminMode: false,
-    }));
-    setActiveTab('builder');
+    setGame((prev) => {
+      const nextRooms = opts
+        ? prev.rooms.map((r) => {
+            if (r.id !== entry.roomId) return r;
+            const prevUserClub = r.clubs.find((c) => c.id === entry.clubId);
+            const rebuilt = buildRoomWithPlayers(
+              r.id,
+              prev.adminConfig,
+              0,
+              opts.teamMode === '5v5' ? `Sala ${r.id} · Quadra 5v5` : `Sala ${r.id} · Campo 11v11`,
+              undefined,
+              {
+                numClubs: opts.numClubs,
+                teamMode: opts.teamMode,
+                auctionCardsPerPlayer: opts.auctionCardsPerPlayer,
+              }
+            );
+            if (prevUserClub && entry.teamCreated) {
+              rebuilt.clubs = rebuilt.clubs.map((c) =>
+                c.id === entry.clubId
+                  ? {
+                      ...c,
+                      name: prevUserClub.name,
+                      shortName: prevUserClub.shortName,
+                      tag: prevUserClub.tag,
+                      crest: prevUserClub.crest,
+                      kits: prevUserClub.kits,
+                    }
+                  : c
+              );
+            }
+            return rebuilt;
+          })
+        : prev.rooms;
+
+      return {
+        ...prev,
+        rooms: nextRooms,
+        activeCode: entry.code,
+        gameMode: 'TRAINING',
+        isAdminMode: false,
+      };
+    });
+    setActiveTab(entry.teamCreated ? 'home' : 'builder');
   };
 
-  const handleLoginCode = (rawCode: string) => {
+  const handleStartTrainingMode = (opts?: QuickRoomModeOpts) => {
+    handleStartTestMode(opts);
+  };
+
+  const handleAuthenticatedPlayer = (user: AuthUserProfile) => {
+    setAuthUser(user);
+    setLoginError('');
+    refreshPublicConfig();
+    if (user.roomId) {
+      const assigned = publicRooms.find((r) => r.id === user.roomId);
+      if (assigned) {
+        enterCustomOrLocalRoom(assigned);
+      }
+    }
+  };
+
+  const handleEnterOfficialRoomCode = async (rawCode: string) => {
     const cleaned = rawCode.trim().toUpperCase();
+    if (!cleaned) {
+      setLoginError('Informe o código da sala ou da equipe.');
+      return;
+    }
+
+    const matchedPublic = publicRooms.find((r) => r.roomCode.toUpperCase() === cleaned);
+    if (matchedPublic) {
+      try {
+        const res = await joinPublicRoom({ roomId: matchedPublic.id });
+        enterCustomOrLocalRoom(res.room);
+      } catch (err) {
+        setLoginError(err instanceof Error ? err.message : 'Não foi possível entrar na sala.');
+      }
+      return;
+    }
+
     const entry = game.userCodes.find((u) => u.code.toUpperCase() === cleaned);
     if (!entry) {
-      setLoginError('Código inválido. Verifique o código enviado pelo administrador.');
+      setLoginError('Código não encontrado. Confira o código da sala ou peça ao administrador.');
       return;
     }
     if (entry.blocked) {
@@ -263,6 +581,7 @@ export default function App() {
     setGame((prev) => ({
       ...prev,
       activeCode: entry.code,
+      gameMode: 'OFFICIAL',
       isAdminMode: false,
       userCodes: prev.userCodes.map((u) =>
         u.code === entry.code
@@ -273,11 +592,17 @@ export default function App() {
     setActiveTab(entry.teamCreated ? 'home' : 'builder');
   };
 
-  const handleEnterAdmin = () => {
-    setShowAdminModal(true);
+  const handleLogoutPlayerAccount = async () => {
+    await logoutAccount();
+    setAuthUser(null);
+    setServerAdminAuth(false);
+    setLiveMatch(null);
+    setShowMoreSheet(false);
+    setLoginError('');
+    setGame((prev) => ({ ...prev, activeCode: null, isAdminMode: false }));
   };
 
-  const handleLogout = () => {
+  const handleExitToLobby = () => {
     setLiveMatch(null);
     setShowMoreSheet(false);
     setLoginError('');
@@ -319,421 +644,143 @@ export default function App() {
         ),
       };
     });
+    if (authUser) {
+      saveUserTeamIdentity({ teamName: name, shortName, tag })
+        .then((res) => setAuthUser(res.user))
+        .catch(() => undefined);
+    }
     setActiveTab('home');
   };
 
-  // --- AUCTION (5s shot clock, unsold queue, min squad fill) ---
-  const fillMinimumSquadsFromUnsold = (
-    roomId: number,
-    clubs: Club[],
-    unsoldLots: Room['auction']['unsoldLots'],
-    transferMarket: Room['transferMarket'],
-    logs: string[]
-  ) => {
-    const remainingPool = [...unsoldLots];
-    // Assign unsold players round-robin to clubs below MIN_SQUAD_SIZE
-    let assignedAny = true;
-    while (remainingPool.length > 0 && assignedAny) {
-      assignedAny = false;
-      const needy = clubs
-        .filter((c) => c.players.length < MIN_SQUAD_SIZE)
-        .sort((a, b) => a.players.length - b.players.length);
-      if (needy.length === 0) break;
-      for (const club of needy) {
-        if (remainingPool.length === 0) break;
-        const lot = remainingPool.shift()!;
-        club.players.push({ ...lot.player, ownerClubId: club.id });
-        if (club.isBot) {
-          const picked = autoPickLineup(club.players, club.formation);
-          club.starters = picked.starters;
-          club.bench = picked.bench;
-        }
-        logs.unshift(
-          `ELENCO MÍNIMO: ${lot.player.name} (${lot.player.overall}) → ${club.shortName} sem custo.`
-        );
-        assignedAny = true;
-      }
-    }
+  // --- 1-BY-1 CARD AUCTION ---
+  const handlePlaceAuctionBid = useCallback(
+    (roomId: number, clubId: string, incrementM: 1 | 5 | 10) => {
+      setGame((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) =>
+          r.id === roomId ? placeAuctionCardBid(r, clubId, incrementM) : r
+        ),
+      }));
+    },
+    []
+  );
 
-    // Fallback: if auction unsold pool ran out and any club is still below MIN_SQUAD_SIZE,
-    // pull unassigned free-agent listings from transferMarket so all 12 clubs reach 18+ players.
-    let stillNeedy = true;
-    while (stillNeedy) {
-      stillNeedy = false;
-      const needy = clubs
-        .filter((c) => c.players.length < MIN_SQUAD_SIZE)
-        .sort((a, b) => a.players.length - b.players.length);
-      if (needy.length === 0) break;
-      for (const club of needy) {
-        const freeIdx = transferMarket.findIndex(
-          (l) => !l.sellerClubId && !l.highestBidderClubId
-        );
-        if (freeIdx === -1) break;
-        const [listing] = transferMarket.splice(freeIdx, 1);
-        club.players.push({ ...listing.player, ownerClubId: club.id });
-        if (club.isBot) {
-          const picked = autoPickLineup(club.players, club.formation);
-          club.starters = picked.starters;
-          club.bench = picked.bench;
-        }
-        logs.unshift(
-          `ELENCO MÍNIMO (SOBRAS): ${listing.player.name} (${listing.player.overall}) → ${club.shortName} sem custo.`
-        );
-        stillNeedy = true;
-      }
-    }
-
-    // Remaining unsold players go to Transfer Market open auction
-    remainingPool.forEach((lot, idx) => {
-      const openingBid = Math.max(3, Math.round(lot.player.marketValue * 0.75 * 10) / 10);
-      transferMarket.push({
-        id: `r${roomId}-unsold-${lot.player.id}-${idx}`,
-        player: lot.player,
-        sellerClubId: null,
-        sellerClubName: 'Sem clube (Sistema)',
-        askingPrice: openingBid,
-        isUserListed: false,
-        currentBid: openingBid,
-        highestBidderClubId: null,
-        highestBidderName: null,
-        bidHistory: [],
-      });
-    });
-  };
-
-  const resolveSingleLotInRoom = (r: Room, simulateBotInterest = false): Room => {
-    const idx = r.auction.currentLotIndex;
-    const lot = r.auction.lots[idx];
-    if (!lot) return r;
-
-    const clubs = r.clubs.map((c) => ({ ...c, players: [...c.players] }));
-    const logs = [...r.auction.log];
-    const unsoldLots = [...(r.auction.unsoldLots || [])];
-    const transferMarket = [...r.transferMarket];
-    let winnerId = lot.highestBidderClubId;
-    const finalPrice = lot.currentBid;
-
-    if (!winnerId && simulateBotInterest) {
-      const eligibleBots = clubs.filter(
-        (c) =>
-          c.isBot &&
-          c.budget >= finalPrice + Math.max(0, 16 - c.players.length) * 4 &&
-          finalPrice <= Math.round(lot.player.marketValue * 1.15)
-      );
-      if (eligibleBots.length > 0 && Math.random() < 0.65) {
-        winnerId = eligibleBots[Math.floor(Math.random() * eligibleBots.length)].id;
-      }
-    }
-
-    let lastSoldBanner = {
-      playerName: lot.player.name,
-      winnerName: null as string | null,
-      price: finalPrice,
-      sold: false,
-    };
-
-    if (winnerId) {
-      const winner = clubs.find((c) => c.id === winnerId);
-      if (winner && winner.budget >= finalPrice) {
-        winner.budget = Math.round((winner.budget - finalPrice) * 10) / 10;
-        winner.players.push({ ...lot.player, ownerClubId: winner.id });
-        if (winner.isBot) {
-          const picked = autoPickLineup(winner.players, winner.formation);
-          winner.starters = picked.starters;
-          winner.bench = picked.bench;
-        }
-        lastSoldBanner = {
-          playerName: lot.player.name,
-          winnerName: winner.shortName,
-          price: finalPrice,
-          sold: true,
-        };
-        logs.unshift(`VENDIDO: ${lot.player.name} → ${winner.shortName} por R$ ${finalPrice}M.`);
-      } else {
-        unsoldLots.push(lot);
-        logs.unshift(`SEM LANCE VÁLIDO: ${lot.player.name} foi para a fila de sobras.`);
-      }
-    } else {
-      unsoldLots.push(lot);
-      logs.unshift(`SEM LANCE: ${lot.player.name} ficou sem time (fila final).`);
-    }
-
-    const nextIdx = idx + 1;
-    const finished = nextIdx >= r.auction.lots.length;
-    if (finished) {
-      fillMinimumSquadsFromUnsold(r.id, clubs, unsoldLots, transferMarket, logs);
-    }
-
-    return {
-      ...r,
-      clubs,
-      transferMarket,
-      status: finished ? 'LEAGUE' : r.status,
-      auction: {
-        ...r.auction,
-        currentLotIndex: nextIdx,
-        lotRemainingSeconds: 5,
-        completedLots: r.auction.completedLots + 1,
-        unsoldLots: finished ? [] : unsoldLots,
-        lastSoldBanner,
-        status: finished ? 'FINISHED' : 'ACTIVE',
-        log: logs.slice(0, 40),
-      },
-    };
-  };
-
-  const handleTickAuctionTimer = (roomId: number) => {
+  const handleTickAuctionTimer = useCallback((roomId: number) => {
     setGame((prev) => ({
       ...prev,
-      rooms: prev.rooms.map((r) => {
-        if (r.id !== roomId || r.auction.status !== 'ACTIVE') return r;
-
-        const nextTotal = Math.max(0, r.auction.remainingSeconds - 1);
-        if (nextTotal <= 0) {
-          let finalized = { ...r, auction: { ...r.auction, remainingSeconds: 0 } };
-          while (finalized.auction.status === 'ACTIVE') {
-            finalized = resolveSingleLotInRoom(finalized, true);
-          }
-          return finalized;
-        }
-
-        const currentLotTimer = r.auction.lotRemainingSeconds ?? 5;
-        const nextLotTimer = currentLotTimer - 1;
-        if (nextLotTimer <= 0) {
-          const resolved = resolveSingleLotInRoom(r, false);
-          return {
-            ...resolved,
-            auction: { ...resolved.auction, remainingSeconds: nextTotal },
-          };
-        }
-
-        // Bot competition inside the 5s window
-        const lots = [...r.auction.lots];
-        const idx = r.auction.currentLotIndex;
-        const lot = lots[idx] ? { ...lots[idx] } : null;
-        const logs = [...r.auction.log];
-        let updatedLotTimer = nextLotTimer;
-
-        if (lot && nextLotTimer <= 4) {
-          const nextBid = lot.highestBidderClubId
-            ? lot.currentBid + lot.minIncrement
-            : lot.currentBid;
-          const maxBotWilling = Math.round(lot.player.marketValue * 1.18);
-          const eligibleBots = r.clubs.filter(
-            (c) =>
-              c.isBot &&
-              c.id !== lot.highestBidderClubId &&
-              c.budget >= nextBid + Math.max(0, 16 - c.players.length) * 4
-          );
-
-          const bidChance = !lot.highestBidderClubId
-            ? nextLotTimer <= 2
-              ? 0.55
-              : 0.25
-            : nextLotTimer <= 2
-            ? 0.28
-            : 0.14;
-
-          if (eligibleBots.length > 0 && nextBid <= maxBotWilling && Math.random() < bidChance) {
-            const bot = eligibleBots[Math.floor(Math.random() * eligibleBots.length)];
-            const entry: MarketBidEntry = {
-              clubId: bot.id,
-              clubName: bot.shortName,
-              amount: nextBid,
-              timestamp: 'Agora',
-            };
-            lot.currentBid = nextBid;
-            lot.highestBidderClubId = bot.id;
-            lot.highestBidderName = bot.shortName;
-            lot.bidsCount += 1;
-            lot.bidHistory = [entry, ...(lot.bidHistory || [])].slice(0, 10);
-            lots[idx] = lot;
-            logs.unshift(`${bot.shortName} deu lance de R$ ${nextBid}M em ${lot.player.name}!`);
-            updatedLotTimer = 5; // Reinicia cronômetro para 5s
-          }
-        }
-
-        return {
-          ...r,
-          auction: {
-            ...r.auction,
-            lots,
-            remainingSeconds: nextTotal,
-            lotRemainingSeconds: updatedLotTimer,
-            log: logs.slice(0, 40),
-          },
-        };
-      }),
+      rooms: prev.rooms.map((r) => (r.id === roomId ? tickCardAuctionTimer(r) : r)),
     }));
-  };
+  }, []);
 
-  const handlePlaceBid = (roomId: number, lotIndex: number, amount: number) => {
-    setGame((prev) => {
-      const activeEntry = prev.userCodes.find((u) => u.code === prev.activeCode);
-      const targetClubId = activeEntry?.clubId || userClub.id;
-      const nextRooms = prev.rooms.map((r) => {
-        if (r.id !== roomId || r.auction.status !== 'ACTIVE') return r;
-        if (lotIndex !== r.auction.currentLotIndex) return r;
-        const lots = [...r.auction.lots];
-        const lot = { ...lots[lotIndex] };
-        const bidder = r.clubs.find((c) => c.id === targetClubId);
-        if (!bidder || bidder.budget < amount || lot.highestBidderClubId === bidder.id) return r;
-
-        const minRequired = lot.highestBidderClubId
-          ? lot.currentBid + lot.minIncrement
-          : lot.currentBid;
-        if (amount < minRequired) return r;
-
-        const entry: MarketBidEntry = {
-          clubId: bidder.id,
-          clubName: bidder.shortName,
-          amount,
-          timestamp: 'Agora',
-        };
-
-        lot.currentBid = amount;
-        lot.highestBidderClubId = bidder.id;
-        lot.highestBidderName = bidder.shortName;
-        lot.bidsCount += 1;
-        lot.bidHistory = [entry, ...(lot.bidHistory || [])].slice(0, 10);
-
-        const logs = [
-          `${bidder.shortName} deu lance de R$ ${amount}M em ${lot.player.name}.`,
-          ...r.auction.log,
-        ];
-
-        lots[lotIndex] = lot;
-        return {
-          ...r,
-          auction: {
-            ...r.auction,
-            lots,
-            lotRemainingSeconds: 5, // Reinicia cronômetro para 5s
-            log: logs.slice(0, 40),
-          },
-        };
-      });
-      return { ...prev, rooms: nextRooms };
-    });
-  };
-
-  const handleResolveCurrentLot = (roomId: number) => {
+  const handleSkipAuctionCard = useCallback((roomId: number) => {
     setGame((prev) => ({
       ...prev,
-      rooms: prev.rooms.map((r) => (r.id === roomId ? resolveSingleLotInRoom(r, false) : r)),
+      rooms: prev.rooms.map((r) => (r.id === roomId ? skipAuctionCard(r) : r)),
     }));
-  };
+  }, []);
 
-  const handleCompleteAllAuction = (roomId: number) => {
+  const handleFinishAuction = useCallback((roomId: number) => {
     setGame((prev) => ({
       ...prev,
-      rooms: prev.rooms.map((r) => {
-        if (r.id !== roomId) return r;
-        let updated = r;
-        while (updated.auction.status === 'ACTIVE') {
-          updated = resolveSingleLotInRoom(updated, true);
-        }
-        return updated;
-      }),
+      rooms: prev.rooms.map((r) => (r.id === roomId ? finishRemainingCardAuction(r) : r)),
       notifications: pushNotification(
         prev,
-        'Leilão Finalizado',
-        'O leilão inicial foi concluído e os elencos foram fechados!',
+        'Leilão Concluído!',
+        'Elencos montados e Brasileirão liberado!',
         'auction'
       ),
     }));
-  };
+  }, []);
 
   // --- LEAGUE ---
-  const simulateRoomRoundOrSlot = (room: Room, fullRound: boolean): Room => {
+  const simulateRoomRoundOrSlot = (room: Room, _fullRound: boolean): Room => {
     if (room.status === 'FINISHED') return room;
-    const clone: Room = JSON.parse(JSON.stringify(room));
-    if (clone.auction.status === 'ACTIVE') {
-      clone.auction.status = 'FINISHED';
-      clone.status = 'LEAGUE';
+    let clone: Room = JSON.parse(JSON.stringify(room));
+
+    if (clone.auction && clone.auction.status !== 'FINISHED') {
+      clone = finishRemainingCardAuction(clone);
     }
 
-    const slots: MatchSlotTime[] = ['10:00', '15:00', '19:00'];
     const currentRdMatches = clone.matches.filter((m) => m.round === clone.currentRound);
-    const slotsToRun = fullRound ? slots : [slots[clone.currentSlotIndex] || '10:00'];
+    currentRdMatches
+      .filter((m) => !m.played)
+      .forEach((m) => {
+        const home = clone.clubs.find((c) => c.id === m.homeClubId);
+        const away = clone.clubs.find((c) => c.id === m.awayClubId);
+        if (!home || !away) return;
+        const res = simulateMatchInstant(home, away);
+        applyMatchResultToStandings(
+          m,
+          home,
+          away,
+          res.homeGoals,
+          res.awayGoals,
+          res.events,
+          res.stats
+        );
+      });
 
-    slotsToRun.forEach((slot) => {
-      currentRdMatches
-        .filter((m) => m.slotTime === slot && !m.played)
-        .forEach((m) => {
-          const home = clone.clubs.find((c) => c.id === m.homeClubId);
-          const away = clone.clubs.find((c) => c.id === m.awayClubId);
-          if (!home || !away) return;
-          const res = simulateMatchInstant(home, away);
-          applyMatchResultToStandings(
-            m,
-            home,
-            away,
-            res.homeGoals,
-            res.awayGoals,
-            res.events,
-            res.stats
-          );
-        });
-    });
+    clone.clubs.forEach((c) => advanceClubPostRound(c));
+    if (isTransferMarketOpen(clone)) {
+      const settled = resolveMarketWindowInRoom(clone).room;
+      clone.clubs = settled.clubs;
+      clone.transferMarket = settled.transferMarket;
+      clone.marketRemainingSeconds = MARKET_WINDOW_SECONDS;
+    }
 
-    const allPlayedInRound = clone.matches
-      .filter((m) => m.round === clone.currentRound)
-      .every((m) => m.played);
-
-    if (allPlayedInRound) {
-      clone.clubs.forEach((c) => advanceClubPostRound(c));
-      if (isTransferMarketOpen(clone)) {
-        const settled = resolveMarketWindowInRoom(clone).room;
-        clone.clubs = settled.clubs;
-        clone.transferMarket = settled.transferMarket;
-        clone.marketRemainingSeconds = MARKET_WINDOW_SECONDS;
-      }
-      if (clone.currentRound >= 22) clone.status = 'FINISHED';
-      else {
-        clone.currentRound += 1;
-        clone.currentSlotIndex = 0;
-      }
+    const totalRounds = getRoomTotalRounds(clone);
+    if (clone.currentRound >= totalRounds) {
+      clone.status = 'FINISHED';
     } else {
-      clone.currentSlotIndex = (clone.currentSlotIndex + 1) % 3;
+      clone.currentRound += 1;
+      clone.currentSlotIndex = 0;
     }
 
     return clone;
   };
 
-  const maybeUnlockLibertadores = (rooms: Room[], currentLib: LibertadoresState): LibertadoresState => {
+  const maybeUnlockLibertadores = (
+    rooms: Room[],
+    currentLib: LibertadoresState,
+    currentRoomId: number
+  ): LibertadoresState => {
     if (currentLib.status !== 'LOCKED') return currentLib;
-    if (rooms.every((r) => r.status === 'FINISHED')) {
-      return createLibertadoresFromRooms(rooms);
+    const baseSix = pickSixRoomsForLibertadores(rooms, currentRoomId);
+    if (baseSix.every((r) => r.status === 'FINISHED')) {
+      return createLibertadoresFromRooms(baseSix);
     }
     return currentLib;
   };
 
   const handleSimulateNextSlot = (roomId: number) => {
     setGame((prev) => {
-      const nextRooms = prev.rooms.map((r) => (r.id === roomId ? simulateRoomRoundOrSlot(r, false) : r));
+      const nextRooms = prev.rooms.map((r) =>
+        r.id === roomId ? simulateRoomRoundOrSlot(r, false) : r
+      );
       return {
         ...prev,
         rooms: nextRooms,
-        libertadores: maybeUnlockLibertadores(nextRooms, prev.libertadores),
+        libertadores: maybeUnlockLibertadores(nextRooms, prev.libertadores, activeRoom.id),
       };
     });
   };
 
   const handleSimulateFullRound = (roomId: number) => {
     setGame((prev) => {
-      const nextRooms = prev.rooms.map((r) => (r.id === roomId ? simulateRoomRoundOrSlot(r, true) : r));
+      const nextRooms = prev.rooms.map((r) =>
+        r.id === roomId ? simulateRoomRoundOrSlot(r, true) : r
+      );
       const updatedRoom = nextRooms.find((r) => r.id === roomId);
       const marketOpened = updatedRoom && isTransferMarketOpen(updatedRoom);
       return {
         ...prev,
         rooms: nextRooms,
-        libertadores: maybeUnlockLibertadores(nextRooms, prev.libertadores),
+        libertadores: maybeUnlockLibertadores(nextRooms, prev.libertadores, activeRoom.id),
         notifications: marketOpened
           ? pushNotification(
               prev,
               'Mercado Aberto',
-              `Janela de transferências aberta na Rodada ${updatedRoom.currentRound} (20h às 09h)!`,
+              `Janela de transferências aberta na Rodada ${updatedRoom.currentRound} (20h às 08h)!`,
               'market'
             )
           : prev.notifications,
@@ -743,17 +790,25 @@ export default function App() {
 
   const handleSimulateAllPhase1 = () => {
     setGame((prev) => {
+      const targetRooms = pickSixRoomsForLibertadores(prev.rooms, activeRoom.id);
+      const targetIds = new Set(targetRooms.map((r) => r.id));
+
       const nextRooms = prev.rooms.map((r) => {
+        if (!targetIds.has(r.id)) return r;
         let updated = r;
-        while (updated.status !== 'FINISHED') {
+        let guard = 0;
+        while (updated.status !== 'FINISHED' && guard < 30) {
           updated = simulateRoomRoundOrSlot(updated, true);
+          guard++;
         }
         return updated;
       });
+
+      const finishedSix = pickSixRoomsForLibertadores(nextRooms, activeRoom.id);
       return {
         ...prev,
         rooms: nextRooms,
-        libertadores: createLibertadoresFromRooms(nextRooms),
+        libertadores: createLibertadoresFromRooms(finishedSix),
         notifications: pushNotification(
           prev,
           'Libertadores Liberada!',
@@ -779,7 +834,7 @@ export default function App() {
                 ...r,
                 clubs: r.clubs.map((c) => {
                   if (c.id !== userClub.id) return c;
-                  const picked = autoPickLineup(c.players, c.formation);
+                  const picked = autoPickLineup(c.players, c.formation, c.teamMode);
                   return { ...c, starters: picked.starters, bench: picked.bench };
                 }),
               }
@@ -814,8 +869,7 @@ export default function App() {
       Boolean(liveMatch?.stage && liveMatch.stage !== 'LEAGUE') || matchId.startsWith('lib-');
 
     setGame((prev) => {
-      // Update both clubs in whichever rooms they belong (Libertadores pairs clubs across all 6 rooms)
-      let nextRooms: Room[] = prev.rooms.map((r) => {
+      const nextRooms: Room[] = prev.rooms.map((r) => {
         const hasHome = r.clubs.some((c) => c.id === updatedHome.id);
         const hasAway = r.clubs.some((c) => c.id === updatedAway.id);
         if (!hasHome && !hasAway && (isLibertadoresMatch || r.id !== updatedHome.roomId)) {
@@ -830,7 +884,10 @@ export default function App() {
 
         if (!isLibertadoresMatch && clone.id === updatedHome.roomId) {
           if (clone.auction.status === 'ACTIVE') {
-            clone.auction.status = 'FINISHED';
+            const finished = finishRemainingCardAuction(clone);
+            clone.clubs = finished.clubs;
+            clone.auction = finished.auction;
+            clone.transferMarket = finished.transferMarket;
             clone.status = 'LEAGUE';
           }
           const matchObj = clone.matches.find((m) => m.id === matchId);
@@ -859,7 +916,7 @@ export default function App() {
               clone.transferMarket = settled.transferMarket;
               clone.marketRemainingSeconds = MARKET_WINDOW_SECONDS;
             }
-            if (clone.currentRound >= 22) clone.status = 'FINISHED';
+            if (clone.currentRound >= getRoomTotalRounds(clone)) clone.status = 'FINISHED';
             else {
               clone.currentRound += 1;
               clone.currentSlotIndex = 0;
@@ -944,31 +1001,10 @@ export default function App() {
                 const ranked = sortLibGroupStandings(grp.standings, grp.matches);
                 ranked.forEach((st, idx) => awardPrize(st.clubId, (idx + 1) as 1 | 2 | 3 | 4));
               });
-              if (lib.currentGroupRound >= 6) {
-                const rankedGroups = lib.groups.map((g) =>
-                  sortLibGroupStandings(g.standings, g.matches)
-                );
-                const pairs: [number, number][] = [
-                  [0, 1],
-                  [1, 0],
-                  [2, 3],
-                  [3, 2],
-                  [4, 5],
-                  [5, 4],
-                ];
-                lib.playoffMatches = pairs.map(([g1, g2], i) => ({
-                  id: `lib-po-${i + 1}`,
-                  roomId: 0,
-                  round: 1,
-                  slotTime: '19:00',
-                  homeClubId: rankedGroups[g1][0].clubId,
-                  awayClubId: rankedGroups[g2][1].clubId,
-                  homeGoals: 0,
-                  awayGoals: 0,
-                  played: false,
-                  events: [],
-                  stage: 'LIB_PLAYOFF',
-                }));
+              if (lib.currentGroupRound >= 3) {
+                const { directQfClubIds, playoffMatches } = buildLibertadoresPlayoffs(lib.groups);
+                lib.directQfClubIds = directQfClubIds;
+                lib.playoffMatches = playoffMatches;
                 lib.status = 'KNOCKOUT';
               } else {
                 lib.currentGroupRound += 1;
@@ -1005,32 +1041,11 @@ export default function App() {
               const winners = lib.playoffMatches.map((m) =>
                 m.homeGoals > m.awayGoals ? m.homeClubId : m.awayClubId
               );
-              const losers = lib.playoffMatches.map((m) => {
-                const lId = m.homeGoals > m.awayGoals ? m.awayClubId : m.homeClubId;
-                const st = lib.groups.flatMap((g) => g.standings).find((s) => s.clubId === lId);
-                return {
-                  id: lId,
-                  pts: st?.points ?? 0,
-                  wins: st?.wins ?? 0,
-                  sg: (st?.goalsFor ?? 0) - (st?.goalsAgainst ?? 0),
-                  gf: st?.goalsFor ?? 0,
-                };
-              });
-              losers.sort((a, b) => b.pts - a.pts || b.wins - a.wins || b.sg - a.sg || b.gf - a.gf);
-              const qfClubs = [...winners, losers[0].id, losers[1].id];
-              lib.qfMatches = [0, 2, 4, 6].map((i, idx) => ({
-                id: `lib-qf-${idx + 1}`,
-                roomId: 0,
-                round: 2,
-                slotTime: '19:00',
-                homeClubId: qfClubs[i],
-                awayClubId: qfClubs[i + 1],
-                homeGoals: 0,
-                awayGoals: 0,
-                played: false,
-                events: [],
-                stage: 'LIB_QF',
-              }));
+              lib.qfMatches = buildLibertadoresQuarterfinals(
+                lib.groups,
+                lib.directQfClubIds || [],
+                winners
+              );
             } else if (target.stage === 'LIB_QF' && lib.qfMatches.every((m) => m.played)) {
               const winners = lib.qfMatches.map((m) =>
                 m.homeGoals > m.awayGoals ? m.homeClubId : m.awayClubId
@@ -1038,8 +1053,8 @@ export default function App() {
               lib.sfMatches = [0, 2].map((i, idx) => ({
                 id: `lib-sf-${idx + 1}`,
                 roomId: 0,
-                round: 3,
-                slotTime: '19:00',
+                round: 6,
+                slotTime: '16:30',
                 homeClubId: winners[i],
                 awayClubId: winners[i + 1],
                 homeGoals: 0,
@@ -1055,8 +1070,8 @@ export default function App() {
               lib.finalMatch = {
                 id: 'lib-final',
                 roomId: 0,
-                round: 4,
-                slotTime: '19:00',
+                round: 7,
+                slotTime: '18:00',
                 homeClubId: winners[0],
                 awayClubId: winners[1],
                 homeGoals: 0,
@@ -1076,7 +1091,7 @@ export default function App() {
         }
         nextLib = lib;
       } else {
-        nextLib = maybeUnlockLibertadores(nextRooms, prev.libertadores);
+        nextLib = maybeUnlockLibertadores(nextRooms, prev.libertadores, activeRoom.id);
       }
 
       return {
@@ -1203,7 +1218,7 @@ export default function App() {
 
   const handleAutoPick = () => {
     updateUserClubInRoom((c) => {
-      const picked = autoPickLineup(c.players, c.formation);
+      const picked = autoPickLineup(c.players, c.formation, c.teamMode);
       return { ...c, starters: picked.starters, bench: picked.bench };
     });
   };
@@ -1224,7 +1239,7 @@ export default function App() {
                 ...p,
                 trainingProgress: {
                   roundsDone: 0,
-                  totalRounds: 2,
+                  totalRounds: game.adminConfig.trainingRoundsPerOvr || 2,
                   targetOverall: Math.min(96, p.overall + 1),
                 },
               }
@@ -1373,8 +1388,11 @@ export default function App() {
         if (!buyer || !seller || getClubAvailableBudget(buyer, r) < amount) return r;
 
         const offerId = `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const sellerStarterCount = getTeamModeRules(seller.teamMode ?? r.teamMode).starterCount;
         const botAccepts =
-          seller.isBot && amount >= listing.askingPrice * 0.92 && seller.players.length > 14;
+          seller.isBot &&
+          amount >= listing.askingPrice * 0.92 &&
+          seller.players.length > sellerStarterCount;
 
         if (seller.isBot && botAccepts) {
           notifTitle = 'Proposta Aceita!';
@@ -1408,8 +1426,9 @@ export default function App() {
                 const remPlayers = c.players.filter((p) => p.id !== listing.player.id);
                 const nextStarters = c.starters.filter((id) => id !== listing.player.id);
                 const nextBench = c.bench.filter((id) => id !== listing.player.id);
-                if (c.isBot && nextStarters.length < 11) {
-                  const picked = autoPickLineup(remPlayers, c.formation);
+                const cStarterCount = getTeamModeRules(c.teamMode ?? r.teamMode).starterCount;
+                if (c.isBot && nextStarters.length < cStarterCount) {
+                  const picked = autoPickLineup(remPlayers, c.formation, c.teamMode);
                   return {
                     ...c,
                     budget: Math.round((c.budget + amount) * 10) / 10,
@@ -1532,7 +1551,7 @@ export default function App() {
             if (c.id === buyer.id) {
               const updatedPlayers = [...c.players, { ...targetPlayer, ownerClubId: buyer.id }];
               if (c.isBot) {
-                const picked = autoPickLineup(updatedPlayers, c.formation);
+                const picked = autoPickLineup(updatedPlayers, c.formation, c.teamMode);
                 return {
                   ...c,
                   budget: Math.round((c.budget - offer.amount) * 10) / 10,
@@ -1606,7 +1625,6 @@ export default function App() {
         const listingId = `r${roomId}-userlist-${playerId}-${Date.now()}`;
         const nextOffers = [...(r.marketOffers || [])];
 
-        // Trigger an incoming club offer from an interested bot so owner can Accept/Refuse
         const interestedBots = r.clubs.filter(
           (c) => c.isBot && getClubAvailableBudget(c, r) >= askingPrice * 0.9
         );
@@ -1754,29 +1772,10 @@ export default function App() {
         ranked.forEach((st, idx) => awardPrize(st.clubId, (idx + 1) as 1 | 2 | 3 | 4));
       });
 
-      if (lib.currentGroupRound >= 6) {
-        const rankedGroups = lib.groups.map((g) => sortLibGroupStandings(g.standings, g.matches));
-        const pairs: [number, number][] = [
-          [0, 1],
-          [1, 0],
-          [2, 3],
-          [3, 2],
-          [4, 5],
-          [5, 4],
-        ];
-        lib.playoffMatches = pairs.map(([g1, g2], i) => ({
-          id: `lib-po-${i + 1}`,
-          roomId: 0,
-          round: 1,
-          slotTime: '19:00',
-          homeClubId: rankedGroups[g1][0].clubId,
-          awayClubId: rankedGroups[g2][1].clubId,
-          homeGoals: 0,
-          awayGoals: 0,
-          played: false,
-          events: [],
-          stage: 'LIB_PLAYOFF',
-        }));
+      if (lib.currentGroupRound >= 3) {
+        const { directQfClubIds, playoffMatches } = buildLibertadoresPlayoffs(lib.groups);
+        lib.directQfClubIds = directQfClubIds;
+        lib.playoffMatches = playoffMatches;
         lib.status = 'KNOCKOUT';
       } else {
         lib.currentGroupRound += 1;
@@ -1804,36 +1803,16 @@ export default function App() {
       };
 
       if (lib.playoffMatches.some((m) => !m.played)) {
-        const winners: string[] = [];
-        const losers: { id: string; pts: number; wins: number; sg: number; gf: number }[] = [];
-        lib.playoffMatches.forEach((m) => {
-          const { winnerId, loserId } = resolveTie(m);
-          winners.push(winnerId);
+        const winners = lib.playoffMatches.map((m) => {
+          const { winnerId } = resolveTie(m);
           awardPrize(winnerId, 1);
-          const loserSt = lib.groups.flatMap((g) => g.standings).find((s) => s.clubId === loserId);
-          losers.push({
-            id: loserId,
-            pts: loserSt?.points ?? 0,
-            wins: loserSt?.wins ?? 0,
-            sg: (loserSt?.goalsFor ?? 0) - (loserSt?.goalsAgainst ?? 0),
-            gf: loserSt?.goalsFor ?? 0,
-          });
+          return winnerId;
         });
-        losers.sort((a, b) => b.pts - a.pts || b.wins - a.wins || b.sg - a.sg || b.gf - a.gf);
-        const qfClubs = [...winners, losers[0].id, losers[1].id];
-        lib.qfMatches = [0, 2, 4, 6].map((i, idx) => ({
-          id: `lib-qf-${idx + 1}`,
-          roomId: 0,
-          round: 2,
-          slotTime: '19:00',
-          homeClubId: qfClubs[i],
-          awayClubId: qfClubs[i + 1],
-          homeGoals: 0,
-          awayGoals: 0,
-          played: false,
-          events: [],
-          stage: 'LIB_QF',
-        }));
+        lib.qfMatches = buildLibertadoresQuarterfinals(
+          lib.groups,
+          lib.directQfClubIds || [],
+          winners
+        );
       } else if (lib.qfMatches.some((m) => !m.played)) {
         const winners = lib.qfMatches.map((m) => {
           const { winnerId } = resolveTie(m);
@@ -1843,8 +1822,8 @@ export default function App() {
         lib.sfMatches = [0, 2].map((i, idx) => ({
           id: `lib-sf-${idx + 1}`,
           roomId: 0,
-          round: 3,
-          slotTime: '19:00',
+          round: 6,
+          slotTime: '16:30',
           homeClubId: winners[i],
           awayClubId: winners[i + 1],
           homeGoals: 0,
@@ -1862,8 +1841,8 @@ export default function App() {
         lib.finalMatch = {
           id: 'lib-final',
           roomId: 0,
-          round: 4,
-          slotTime: '19:00',
+          round: 7,
+          slotTime: '18:00',
           homeClubId: winners[0],
           awayClubId: winners[1],
           homeGoals: 0,
@@ -1893,7 +1872,6 @@ export default function App() {
 
   const handleUpdateAdminConfig = (config: AdminConfig) => {
     setGame((prev) => ({ ...prev, adminConfig: config }));
-    setShowAdminModal(false);
   };
 
   const handleUpdateRoomTimes = (roomId: number, startTime: string, auctionStartTime: string) => {
@@ -2114,37 +2092,189 @@ export default function App() {
     setActiveTab('builder');
   };
 
+  const handleInAppCreateFriendRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInAppRoomMsg('');
+    setInAppRoomBusy(true);
+    try {
+      const res = await createFriendRoom({
+        name: inAppFriendName.trim(),
+        creatorName: authUser?.name || userClub.shortName,
+        maxClubs: inAppMaxClubs,
+        teamMode: inAppTeamMode,
+        auctionCardsPerPlayer: inAppCardsPerPlayer,
+        draftPickSeconds: 25,
+      });
+      setInAppFriendName('');
+      await refreshPublicConfig();
+      enterCustomOrLocalRoom(res.room);
+    } catch (err) {
+      setInAppRoomMsg(err instanceof Error ? err.message : 'Erro ao criar sala.');
+    } finally {
+      setInAppRoomBusy(false);
+    }
+  };
+
+  const handleInAppJoinCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInAppRoomMsg('');
+    setInAppRoomBusy(true);
+    try {
+      const res = await joinPublicRoom({ code: inAppJoinCode.trim().toUpperCase() });
+      setInAppJoinCode('');
+      await refreshPublicConfig();
+      enterCustomOrLocalRoom(res.room);
+    } catch (err) {
+      setInAppRoomMsg(err instanceof Error ? err.message : 'Código de sala não encontrado.');
+    } finally {
+      setInAppRoomBusy(false);
+    }
+  };
+
   const renderAdminModal = () =>
-    showAdminModal ? (
+    showAdminModal && serverAdminAuth ? (
       <AdminModal
         adminConfig={game.adminConfig}
         rooms={game.rooms}
+        activeRoomId={activeRoom.id}
         userCodes={game.userCodes}
         testMode={isTestMode}
+        isAdminAuthenticated={serverAdminAuth}
+        libertadoresStatus={game.libertadores.status}
+        onAdminLogout={async () => {
+          await logoutAccount();
+          setServerAdminAuth(false);
+          setShowAdminModal(false);
+          if (isAdminLocation()) {
+            window.history.replaceState(null, '', '/');
+            setIsAdminRoute(false);
+          }
+        }}
         onToggleTestMode={handleToggleTestMode}
         onUpdateAdminConfig={handleUpdateAdminConfig}
+        onServerConfigSynced={syncServerConfigIntoGame}
         onUpdateRoomTimes={handleUpdateRoomTimes}
         onAddUserCode={handleAddUserCode}
         onGenerateBatchCodes={handleGenerateBatchCodes}
         onAssignCodeRoom={handleAssignCodeRoom}
         onToggleBlockCode={handleToggleBlockCode}
         onRegenerateCode={handleRegenerateCode}
+        onSimulateNextSlot={handleSimulateNextSlot}
+        onSimulateFullRound={handleSimulateFullRound}
+        onSimulateAllPhase1={handleSimulateAllPhase1}
+        onSimulateLibRound={() => setGame((prev) => stepLibertadores(prev))}
+        onSimulateLibStageAll={() =>
+          setGame((prev) => {
+            let curr = prev;
+            let guard = 0;
+            while (curr.libertadores.status !== 'FINISHED' && guard < 20) {
+              curr = stepLibertadores(curr);
+              guard++;
+            }
+            return curr;
+          })
+        }
         onResetSeason={handleResetSeason}
         onClose={() => setShowAdminModal(false)}
       />
     ) : null;
+
+  // Protected #admin route (invisible to normal players)
+  if (isAdminRoute && !serverAdminAuth) {
+    return (
+      <AdminAuthScreen
+        adminConfigured={publicConfig?.adminConfigured ?? false}
+        onAuthenticated={() => {
+          setServerAdminAuth(true);
+          setShowAdminModal(true);
+        }}
+        onBackToSite={() => {
+          window.history.replaceState(null, '', '/');
+          setIsAdminRoute(false);
+        }}
+      />
+    );
+  }
+
+  if (isAdminRoute && serverAdminAuth) {
+    return (
+      <div className="min-h-screen bg-[#F4F7F5]">
+        <AdminModal
+          adminConfig={game.adminConfig}
+          rooms={game.rooms}
+          activeRoomId={activeRoom.id}
+          userCodes={game.userCodes}
+          testMode={isTestMode}
+          isAdminAuthenticated={true}
+          libertadoresStatus={game.libertadores.status}
+          onAdminLogout={async () => {
+            await logoutAccount();
+            setServerAdminAuth(false);
+            window.history.replaceState(null, '', '/');
+            setIsAdminRoute(false);
+          }}
+          onToggleTestMode={handleToggleTestMode}
+          onUpdateAdminConfig={handleUpdateAdminConfig}
+          onServerConfigSynced={syncServerConfigIntoGame}
+          onUpdateRoomTimes={handleUpdateRoomTimes}
+          onAddUserCode={handleAddUserCode}
+          onGenerateBatchCodes={handleGenerateBatchCodes}
+          onAssignCodeRoom={handleAssignCodeRoom}
+          onToggleBlockCode={handleToggleBlockCode}
+          onRegenerateCode={handleRegenerateCode}
+          onSimulateNextSlot={handleSimulateNextSlot}
+          onSimulateFullRound={handleSimulateFullRound}
+          onSimulateAllPhase1={handleSimulateAllPhase1}
+          onSimulateLibRound={() => setGame((prev) => stepLibertadores(prev))}
+          onSimulateLibStageAll={() =>
+            setGame((prev) => {
+              let curr = prev;
+              let guard = 0;
+              while (curr.libertadores.status !== 'FINISHED' && guard < 20) {
+                curr = stepLibertadores(curr);
+                guard++;
+              }
+              return curr;
+            })
+          }
+          onResetSeason={handleResetSeason}
+          onClose={() => {
+            window.history.replaceState(null, '', '/');
+            setIsAdminRoute(false);
+          }}
+        />
+      </div>
+    );
+  }
 
   if (!game.activeCode) {
     return (
       <>
         <LoginScreen
           testMode={isTestMode}
+          whatsappLink={whatsappLink}
+          prizeAmountReais={prizeAmountReais}
+          publicRooms={publicRooms}
+          currentUser={authUser}
           errorMsg={loginError}
+          onAuthenticated={handleAuthenticatedPlayer}
+          onStartTrainingMode={handleStartTrainingMode}
           onStartTestMode={handleStartTestMode}
-          onLoginCode={handleLoginCode}
-          onEnterAdmin={handleEnterAdmin}
+          onEnterOfficialRoomCode={handleEnterOfficialRoomCode}
+          onJoinPublicRoom={(room) => enterCustomOrLocalRoom(room)}
+          onRoomCreated={() => {
+            refreshPublicConfig();
+          }}
+          onLogout={handleLogoutPlayerAccount}
+          onOpenLegal={(doc) => setLegalDoc(doc)}
         />
-        {renderAdminModal()}
+        <LegalModals doc={legalDoc} onClose={() => setLegalDoc(null)} />
+        {showCookieBanner && (
+          <CookieBanner
+            onResolved={() => setShowCookieBanner(false)}
+            onOpenCookiePolicy={() => setLegalDoc('cookies')}
+          />
+        )}
       </>
     );
   }
@@ -2155,15 +2285,15 @@ export default function App() {
     <div className="min-h-screen bg-[#F4F7F5] text-slate-900 flex flex-col pb-20 md:pb-6">
       {/* Compact Sticky Header (Hidden during initial step-2 Team Setup) */}
       {!isOnboardingBuilder && (
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 h-14 px-4 sm:px-6 flex items-center">
-          <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-8">
+        <header className="sticky top-0 [@media(max-height:480px)]:static z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 h-12 md:h-14 px-4 sm:px-6 flex items-center">
+          <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-4 sm:gap-8">
             <button
               type="button"
               onClick={() => setActiveTab('home')}
-              className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+              className="flex items-center gap-2 whitespace-nowrap shrink-0"
             >
-              <CrestSvg crest={userClub.crest} tag={userClub.tag} size={30} />
-              <span className="text-lg font-extrabold tracking-tight text-emerald-700 font-display">
+              <CrestSvg crest={userClub.crest} tag={userClub.tag} size={28} />
+              <span className="text-base sm:text-lg font-extrabold tracking-tight text-emerald-700 font-display">
                 CopaManager
               </span>
             </button>
@@ -2174,7 +2304,7 @@ export default function App() {
                 { id: 'tactics' as const, label: 'Meu Time' },
                 { id: 'market' as const, label: 'Mercado' },
                 { id: 'league' as const, label: 'Tabela' },
-                { id: 'auction' as const, label: 'Leilão' },
+                { id: 'auction' as const, label: 'Leilão de Cards' },
                 { id: 'libertadores' as const, label: 'Libertadores' },
               ].map((item) => (
                 <button
@@ -2182,7 +2312,7 @@ export default function App() {
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
-                    activeTab === item.id
+                    activeTab === item.id || (item.id === 'league' && activeTab === 'matches')
                       ? 'text-emerald-700 border-b-2 border-emerald-600'
                       : 'text-slate-600 hover:text-emerald-700'
                   }`}
@@ -2192,18 +2322,33 @@ export default function App() {
               ))}
             </nav>
 
-            <div className="flex items-center gap-2.5 shrink-0">
-              <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-mono font-extrabold text-emerald-800 tabular-nums whitespace-nowrap">
-                R$ {userClub.budget.toFixed(1)}M
-              </div>
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowAdminModal(true)}
-                className="hidden sm:flex min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold items-center gap-1.5 whitespace-nowrap"
+                onClick={() => {
+                  refreshPublicConfig();
+                  setShowRoomsModal(true);
+                }}
+                className="hidden sm:flex min-h-[34px] px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 items-center gap-1.5 whitespace-nowrap"
               >
-                <Shield className="w-3.5 h-3.5" />
-                <span>Admin</span>
+                <Users className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Salas</span>
               </button>
+
+              <div className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-mono font-extrabold text-emerald-800 tabular-nums whitespace-nowrap">
+                R$ {userClub.budget.toFixed(1)}M
+              </div>
+
+              {serverAdminAuth && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdminModal(true)}
+                  className="hidden sm:flex min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -2218,7 +2363,6 @@ export default function App() {
             notifications={game.notifications || DEFAULT_NOTIFICATIONS}
             onNavigate={(tab) => setActiveTab(tab)}
             onLaunchLiveMatch={handleLaunchLiveMatch}
-            onSimulateNextSlot={handleSimulateNextSlot}
             onEditClub={() => setActiveTab('builder')}
             onSelectSponsor={handleSelectSponsor}
             onSendChat={handleSendChat}
@@ -2234,17 +2378,17 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'league' && (
+        {(activeTab === 'league' || activeTab === 'matches') && (
           <LeagueView
             rooms={game.rooms}
             activeRoomId={activeRoom.id}
             userClubId={userClub.id}
+            initialMobileTab={activeTab === 'matches' ? 'matches' : 'standings'}
+            testMode={isTestMode}
             onSelectRoomView={() => {}}
             onLaunchLiveMatch={handleLaunchLiveMatch}
-            onSimulateNextSlot={handleSimulateNextSlot}
-            onSimulateFullRound={handleSimulateFullRound}
-            onSimulateAllPhase1={handleSimulateAllPhase1}
             onGoToLibertadores={() => setActiveTab('libertadores')}
+            onPreviewLibertadores={handleSimulateAllPhase1}
           />
         )}
 
@@ -2262,13 +2406,15 @@ export default function App() {
         )}
 
         {activeTab === 'auction' && (
-          <AuctionView
+          <DraftPacksView
             room={activeRoom}
             userClub={userClub}
-            onPlaceBid={handlePlaceBid}
-            onResolveCurrentLot={handleResolveCurrentLot}
-            onCompleteAllAuction={handleCompleteAllAuction}
+            onPlaceBid={handlePlaceAuctionBid}
             onTickAuctionTimer={handleTickAuctionTimer}
+            onSkipAuctionCard={handleSkipAuctionCard}
+            onFinishAuction={handleFinishAuction}
+            onGoToSquad={() => setActiveTab('tactics')}
+            onGoToMarket={() => setActiveTab('market')}
             onGoToLeague={() => setActiveTab('league')}
           />
         )}
@@ -2295,20 +2441,23 @@ export default function App() {
             rooms={game.rooms}
             userClubId={userClub.id}
             adminConfig={game.adminConfig}
-            onSimulateLibRound={() => setGame((prev) => stepLibertadores(prev))}
-            onSimulateLibStageAll={() =>
+            testMode={isTestMode}
+            onLaunchLiveMatch={handleLaunchLiveMatch}
+            onPreviewLibertadores={handleSimulateAllPhase1}
+            onPreviewLibKnockout={() =>
               setGame((prev) => {
                 let curr = prev;
                 let guard = 0;
-                while (curr.libertadores.status !== 'FINISHED' && guard < 20) {
+                while (curr.libertadores.status === 'GROUP_STAGE' && guard < 10) {
                   curr = stepLibertadores(curr);
                   guard++;
                 }
                 return curr;
               })
             }
-            onStartLibertadoresNow={handleSimulateAllPhase1}
-            onLaunchLiveMatch={handleLaunchLiveMatch}
+            onAdvanceLibKnockout={() =>
+              setGame((prev) => stepLibertadores(prev))
+            }
           />
         )}
 
@@ -2331,16 +2480,16 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile-First Fixed Bottom Navigation Bar (Hidden during first-time Team Setup) */}
+      {/* Mobile-First Fixed Bottom Navigation Bar (5 large-icon tabs, hidden during initial setup) */}
       {!isOnboardingBuilder && (
         <nav
           aria-label="Navegação principal"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 h-16 grid grid-cols-5 items-center"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 h-[60px] [@media(max-height:480px)]:h-12 grid grid-cols-5 items-center"
         >
           {[
-            { id: 'home' as const, label: 'Home', icon: Home },
+            { id: 'home' as const, label: 'Início', icon: Home },
             { id: 'tactics' as const, label: 'Meu Time', icon: Users },
-            { id: 'market' as const, label: 'Mercado', icon: ArrowLeftRight },
+            { id: 'matches' as const, label: 'Jogos', icon: CalendarDays },
             { id: 'league' as const, label: 'Tabela', icon: Table2 },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -2357,8 +2506,8 @@ export default function App() {
                   active ? 'text-emerald-700' : 'text-slate-500'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'stroke-[2.5]' : ''}`} />
-                <span className="text-[10px] font-bold tracking-tight">{tab.label}</span>
+                <Icon className={`w-6 h-6 ${active ? 'stroke-[2.5]' : ''}`} />
+                <span className="text-[11px] font-bold tracking-tight leading-none">{tab.label}</span>
               </button>
             );
           })}
@@ -2370,8 +2519,8 @@ export default function App() {
               showMoreSheet ? 'text-emerald-700' : 'text-slate-500'
             }`}
           >
-            <Menu className="w-5 h-5" />
-            <span className="text-[10px] font-bold tracking-tight">Mais</span>
+            <Menu className="w-6 h-6" />
+            <span className="text-[11px] font-bold tracking-tight leading-none">Mais</span>
           </button>
         </nav>
       )}
@@ -2386,7 +2535,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowMoreSheet(false)}
-                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 text-slate-600"
+                aria-label="Fechar menu"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-slate-100 text-slate-600"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2397,12 +2547,35 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setShowMoreSheet(false);
+                  refreshPublicConfig();
+                  setShowRoomsModal(true);
+                }}
+                className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 flex items-center gap-3 text-sm font-bold text-emerald-900"
+              >
+                <Users className="w-5 h-5 text-emerald-600" />
+                <span>Salas e Criar Liga com Amigos</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  setActiveTab('market');
+                }}
+                className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 flex items-center gap-3 text-sm font-bold text-slate-900"
+              >
+                <ArrowLeftRight className="w-5 h-5 text-emerald-600" />
+                <span>Mercado de Lances</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
                   setActiveTab('auction');
                 }}
                 className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 flex items-center gap-3 text-sm font-bold text-slate-900"
               >
                 <Gavel className="w-5 h-5 text-emerald-600" />
-                <span>Leilão Inicial</span>
+                <span>Leilão de Cards</span>
               </button>
               <button
                 type="button"
@@ -2426,30 +2599,224 @@ export default function App() {
                 <Palette className="w-5 h-5 text-emerald-600" />
                 <span>Editar Escudo e Uniformes</span>
               </button>
+              {serverAdminAuth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    setShowAdminModal(true);
+                  }}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 flex items-center gap-3 text-sm font-bold text-emerald-900"
+                >
+                  <Shield className="w-5 h-5 text-emerald-600" />
+                  <span>Painel Admin</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  setShowMoreSheet(false);
-                  setShowAdminModal(true);
-                }}
-                className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 flex items-center gap-3 text-sm font-bold text-slate-900"
-              >
-                <Shield className="w-5 h-5 text-emerald-600" />
-                <span>Painel Admin</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
+                onClick={handleExitToLobby}
                 className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-red-50 hover:bg-red-100 border border-red-200 flex items-center gap-3 text-sm font-bold text-red-700"
               >
                 <LogOut className="w-5 h-5" />
-                <span>Trocar Código de Acesso</span>
+                <span>Voltar à Tela Inicial</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
+      {/* In-App Friends & Official Rooms Modal */}
+      {showRoomsModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-3xl max-w-xl w-full max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-xl space-y-5 animate-screen-in">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Salas Oficiais e Amigos
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Sala atual: <strong className="text-emerald-700">{activeRoom.name}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRoomsModal(false)}
+                aria-label="Fechar salas"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-100 text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleInAppCreateFriendRoom}
+              className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3"
+            >
+              <div className="text-sm font-extrabold text-emerald-950">
+                Criar Sala para Jogar com Amigos
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInAppTeamMode('11v11')}
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-extrabold ${
+                    inAppTeamMode === '11v11'
+                      ? 'bg-emerald-600 border-emerald-700 text-white'
+                      : 'bg-white border-emerald-200 text-slate-700'
+                  }`}
+                >
+                  Campo 11 (5 res.)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInAppTeamMode('5v5')}
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-extrabold ${
+                    inAppTeamMode === '5v5'
+                      ? 'bg-blue-600 border-blue-700 text-white'
+                      : 'bg-white border-emerald-200 text-slate-700'
+                  }`}
+                >
+                  Quadra 5 (2 res.)
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={inAppMaxClubs}
+                  onChange={(e) => setInAppMaxClubs(Number(e.target.value))}
+                  className="min-h-[38px] bg-white border border-emerald-300 rounded-xl px-2.5 py-1 text-xs font-bold"
+                >
+                  {[4, 6, 8, 10, 12].map((n) => (
+                    <option key={n} value={n}>
+                      {n} clubes
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={3}
+                  max={25}
+                  value={inAppCardsPerPlayer}
+                  onChange={(e) =>
+                    setInAppCardsPerPlayer(Math.max(3, Math.min(25, Number(e.target.value) || 3)))
+                  }
+                  placeholder="Cards/jog"
+                  className="min-h-[38px] bg-white border border-emerald-300 rounded-xl px-2.5 py-1 text-xs font-mono font-bold"
+                />
+              </div>
+              <div className="text-[11px] font-mono font-bold text-emerald-800">
+                Total no leilão: {inAppMaxClubs} × {inAppCardsPerPlayer} ={' '}
+                {inAppMaxClubs * inAppCardsPerPlayer} cartinhas
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={inAppFriendName}
+                  onChange={(e) => setInAppFriendName(e.target.value)}
+                  placeholder="Nome da sala (ex: Resenha FC)"
+                  className="flex-1 min-w-0 min-h-[42px] bg-white border border-emerald-300 rounded-xl px-3 py-1.5 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={inAppRoomBusy}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Criar</span>
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={handleInAppJoinCode} className="flex gap-2">
+              <input
+                type="text"
+                required
+                value={inAppJoinCode}
+                onChange={(e) => setInAppJoinCode(e.target.value.toUpperCase())}
+                placeholder="Código da sala (AMG-XXXX ou OF-XXXX)"
+                className="flex-1 min-w-0 min-h-[42px] bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-mono font-bold uppercase"
+              />
+              <button
+                type="submit"
+                disabled={inAppRoomBusy}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-extrabold shrink-0"
+              >
+                Entrar
+              </button>
+            </form>
+
+            {inAppRoomMsg && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">
+                {inAppRoomMsg}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-600">
+                Salas Disponíveis ({publicRooms.length})
+              </div>
+              {publicRooms.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Nenhuma sala personalizada criada ainda. Crie uma acima!
+                </p>
+              ) : (
+                publicRooms.map((rm) => (
+                  <div
+                    key={rm.id}
+                    className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-emerald-700">
+                        {rm.kind === 'official' ? 'Oficial Admin' : 'Amigos'} ·{' '}
+                        <span className="font-mono">{rm.roomCode}</span>
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900 truncate">
+                        {rm.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {rm.teamMode === '5v5' ? 'Quadra 5v5' : 'Campo 11v11'} · {rm.humanCount}/
+                        {rm.maxClubs} vagas · {(rm.auctionCardsPerPlayer || 11) * rm.maxClubs} cards
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            navigator.clipboard.writeText(rm.roomCode);
+                          } catch {
+                            // ignore
+                          }
+                          setCopiedRoomId(rm.id);
+                          window.setTimeout(() => setCopiedRoomId(null), 1500);
+                        }}
+                        className="min-h-[38px] px-2.5 py-1 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 flex items-center gap-1"
+                      >
+                        {copiedRoomId === rm.id ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => enterCustomOrLocalRoom(rm)}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1"
+                      >
+                        <span>Jogar</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <LegalModals doc={legalDoc} onClose={() => setLegalDoc(null)} />
       {renderAdminModal()}
     </div>
   );

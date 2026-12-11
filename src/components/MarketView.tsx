@@ -18,6 +18,7 @@ import {
   getClubReservedBudget,
   isTransferMarketOpen,
 } from '../engine/gameInit';
+import { getTeamModeRules } from '../engine/tactics';
 
 interface MarketViewProps {
   room: Room;
@@ -58,6 +59,8 @@ export const MarketView: React.FC<MarketViewProps> = ({
   const marketOpen = isTransferMarketOpen(room);
   const reservedBudget = getClubReservedBudget(userClub.id, room);
   const availableBudget = getClubAvailableBudget(userClub, room);
+  const modeRules = getTeamModeRules(userClub.teamMode ?? room.teamMode);
+  const squadFull = userClub.players.length >= modeRules.maxSquadSize;
 
   useEffect(() => {
     if (!marketOpen) return;
@@ -102,7 +105,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
   const outgoingOffers = (room.marketOffers || []).filter((o) => o.fromClubId === userClub.id);
 
   const sellablePlayers: Player[] = userClub.players.filter(
-    (p) => !room.transferMarket.some((l) => l.player.id === p.id) && userClub.players.length > 13
+    (p) => !room.transferMarket.some((l) => l.player.id === p.id) && userClub.players.length > modeRules.starterCount
   );
 
   const handleSellSubmit = (e: React.FormEvent) => {
@@ -141,11 +144,16 @@ export const MarketView: React.FC<MarketViewProps> = ({
 
           <div className="px-3.5 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-mono">
             <div className="font-extrabold text-emerald-800">
-              Disponível: R$ {availableBudget.toFixed(1)}M
+              Disponível: R$ {availableBudget.toFixed(1)}M · Elenco {userClub.players.length}/{modeRules.maxSquadSize}
             </div>
             {reservedBudget > 0 && (
               <div className="text-[10px] text-emerald-700">
                 Reservado em lances: R$ {reservedBudget.toFixed(1)}M
+              </div>
+            )}
+            {squadFull && (
+              <div className="text-[10px] text-amber-700 font-bold">
+                Elenco no limite ({modeRules.shortLabel})
               </div>
             )}
           </div>
@@ -354,7 +362,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     ))}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <select
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as 'ovr' | 'price_asc' | 'price_desc')}

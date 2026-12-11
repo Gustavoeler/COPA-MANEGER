@@ -1,12 +1,18 @@
 export type Position = 'GK' | 'DEF' | 'MID' | 'ATT';
 
+export type TeamMode = '11v11' | '5v5';
+
 export type Formation =
   | '4-3-3'
   | '4-4-2'
   | '3-5-2'
   | '4-2-3-1'
   | '5-3-2'
-  | '4-1-4-1';
+  | '4-1-4-1'
+  | '1-2-1'
+  | '2-2'
+  | '1-1-2'
+  | '2-1-1';
 
 export type PlayingStyle =
   | 'Equilibrado'
@@ -143,6 +149,16 @@ export interface PlayerAttributes {
   physical: number;
 }
 
+export type PlayerRarity = 'BRONZE' | 'PRATA' | 'OURO' | 'OURO_ESPECIAL' | 'LENDARIO';
+
+export interface RarityWeights {
+  bronze: number;
+  prata: number;
+  ouro: number;
+  ouroEspecial: number;
+  lendario: number;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -153,6 +169,7 @@ export interface Player {
   overall: number;
   potential: number;
   marketValue: number;
+  rarity?: PlayerRarity;
   attributes: PlayerAttributes;
   stamina: number;
   yellowCards: number;
@@ -240,6 +257,7 @@ export interface Club {
   budget: number;
   morale?: number;
   sponsor?: SponsorDeal | null;
+  teamMode?: TeamMode;
   formation: Formation;
   style: PlayingStyle;
   instructions?: TacticalInstructions;
@@ -258,7 +276,7 @@ export interface Club {
   redCardsTotal: number;
 }
 
-export type MatchSlotTime = '10:00' | '15:00' | '19:00';
+export type MatchSlotTime = string;
 
 export interface MatchEvent {
   minute: number;
@@ -318,7 +336,49 @@ export interface AuctionState {
   lots: AuctionLot[];
   unsoldLots: AuctionLot[];
   completedLots: number;
+  skippedCount?: number;
+  cardsPerPlayer?: number;
+  botCounterBidsOnLot?: number;
   lastSoldBanner: AuctionSoldBanner | null;
+  log: string[];
+}
+
+export interface DraftPickRecord {
+  round: number;
+  pickNumber: number;
+  clubId: string;
+  clubShortName: string;
+  player: Player;
+  autoPicked?: boolean;
+}
+
+export interface PendingPackOffer {
+  clubId: string;
+  packNumber: number;
+  cards: Player[];
+}
+
+export interface DraftState {
+  phase: 'DRAFT' | 'PACKS' | 'FINISHED';
+  turnOrderClubIds: string[];
+  currentRound: number;
+  currentPickInRound: number;
+  picksPerClub: number;
+  packsPerClub: number;
+  packSize: number;
+  pickSeconds: number;
+  pickRemainingSeconds: number;
+  availablePool: Player[];
+  picksHistory: DraftPickRecord[];
+  packsOpenedByClub: Record<string, number>;
+  pendingPackOffer?: PendingPackOffer | null;
+  lastOpenedPack: {
+    clubId: string;
+    packNumber: number;
+    cards: Player[];
+    offeredCards?: Player[];
+    chosenPlayerId?: string;
+  } | null;
   log: string[];
 }
 
@@ -351,11 +411,22 @@ export interface MarketOffer {
   createdAt: string;
 }
 
+export type WizardRoomStatus =
+  | 'Aguardando jogadores'
+  | 'Leilão agendado'
+  | 'Campeonato em andamento'
+  | 'Encerrada';
+
 export interface Room {
   id: number;
   name: string;
+  teamMode?: TeamMode;
+  maxClubs?: number;
+  auctionCardsPerPlayer?: number;
   startTime: string;
   auctionStartTime: string;
+  draftDateTimeIso?: string;
+  wizardStatus?: WizardRoomStatus;
   status: 'AUCTION' | 'LEAGUE' | 'FINISHED';
   currentRound: number;
   currentSlotIndex: number;
@@ -364,6 +435,7 @@ export interface Room {
   clubs: Club[];
   matches: Match[];
   auction: AuctionState;
+  draft?: DraftState;
   transferMarket: TransferListing[];
   marketOffers: MarketOffer[];
   chatMessages?: ChatMessage[];
@@ -387,11 +459,30 @@ export interface LibertadoresPrizeConfig {
   fourthPlace: number;
 }
 
+export interface DraftConfig {
+  pickSeconds: number;
+  picksPerClub: number;
+  packsPerClub: number;
+  packSize: number;
+  rarityWeights: RarityWeights;
+}
+
 export interface AdminConfig {
   initialBudget: number;
   matchDurationMinutes: number;
   auctionDurationMinutes: number;
+  defaultTeamMode?: TeamMode;
+  defaultMaxClubs?: number;
+  auctionCardsPerPlayer?: number;
+  roundsPerDay: number;
+  roundTimes: string[];
+  marketOpenTime: string;
+  marketCloseTime: string;
+  marketFrequencyRounds: number;
+  trainingRoundsPerOvr: number;
   prizes: LibertadoresPrizeConfig;
+  whatsappLink?: string;
+  draftConfig?: DraftConfig;
 }
 
 export interface LibGroupStanding {
@@ -421,6 +512,7 @@ export interface LibertadoresState {
   status: 'LOCKED' | 'GROUP_STAGE' | 'KNOCKOUT' | 'FINISHED';
   currentGroupRound: number;
   groups: LibGroup[];
+  directQfClubIds?: string[];
   playoffMatches: Match[];
   qfMatches: Match[];
   sfMatches: Match[];
@@ -445,6 +537,7 @@ export interface GameState {
   libertadores: LibertadoresState;
   activeCode: string | null;
   isAdminMode: boolean;
+  gameMode?: 'TRAINING' | 'OFFICIAL';
   testMode?: boolean;
   notifications?: GameNotification[];
 }

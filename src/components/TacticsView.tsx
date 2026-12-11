@@ -14,8 +14,10 @@ import {
   computeClubStrength,
   DEFAULT_INSTRUCTIONS,
   FORMATION_SLOTS,
-  FORMATIONS_LIST,
+  getFormationsForMode,
+  getTeamModeRules,
   isPlayerAvailable,
+  normalizeFormationForMode,
   PLAYING_STYLES,
   STYLES_LIST,
 } from '../engine/tactics';
@@ -49,7 +51,7 @@ function getStaminaTextColor(stamina: number): string {
 const StaminaBar: React.FC<{ stamina: number; compact?: boolean }> = ({ stamina, compact = false }) => {
   const pct = Math.max(0, Math.min(100, Math.round(stamina)));
   return (
-    <div className={compact ? 'w-16 mt-0.5' : 'w-full'}>
+    <div className={compact ? 'w-12 sm:w-16 mt-0.5' : 'w-full'}>
       {!compact && (
         <div className="flex items-center justify-between text-[11px] font-mono font-bold mb-1">
           <span className="text-slate-500">Estamina</span>
@@ -90,9 +92,13 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   const [subTab, setSubTab] = useState<'pitch' | 'squad' | 'tactics' | 'training' | 'scouts'>('pitch');
 
   const instructions = club.instructions || DEFAULT_INSTRUCTIONS;
+  const modeRules = getTeamModeRules(club.teamMode);
+  const isQuadra = modeRules.teamMode === '5v5';
+  const validFormations = getFormationsForMode(club.teamMode);
+  const activeFormation = normalizeFormationForMode(club.formation, club.teamMode);
 
   const strength = computeClubStrength(club);
-  const slots = FORMATION_SLOTS[club.formation];
+  const slots = FORMATION_SLOTS[activeFormation];
 
   const starters = club.starters
     .map((id) => club.players.find((p) => p.id === id))
@@ -124,14 +130,14 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 animate-screen-in">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5 animate-screen-in">
       {/* Header & Sub-Navigation */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-bold text-emerald-700">
-            {club.name} · Força {strength.overall} (ATA {strength.attack} · MEI {strength.midfield} · DEF {strength.defense})
+            {club.name} · {modeRules.shortLabel} · Força {strength.overall} (ATA {strength.attack} · MEI {strength.midfield} · DEF {strength.defense})
           </p>
-          <h1 className="text-2xl font-extrabold text-slate-900 mt-0.5">Meu Time e Gestão Técnica</h1>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-0.5">Meu Time</h1>
         </div>
 
         <div className="flex items-center gap-1.5 p-1.5 bg-slate-100 rounded-2xl overflow-x-auto">
@@ -146,7 +152,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`min-h-[40px] px-4 py-2 text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[44px] px-3.5 sm:px-4 py-2 text-xs font-extrabold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
                 subTab === tab.id
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -183,16 +189,19 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               <div className="flex items-center gap-2">
                 <label className="text-sm font-bold text-slate-700">Formação:</label>
                 <select
-                  value={club.formation}
+                  value={activeFormation}
                   onChange={(e) => onChangeFormation(e.target.value as Formation)}
                   className="min-h-[42px] bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
                 >
-                  {FORMATIONS_LIST.map((f) => (
+                  {validFormations.map((f) => (
                     <option key={f} value={f}>
                       {f}
                     </option>
                   ))}
                 </select>
+                <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
+                  {isQuadra ? '1 GOL + 4 Quadra' : '11 Titulares'}
+                </span>
               </div>
 
               <button
@@ -233,30 +242,62 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               </div>
             )}
 
-            {/* Cartola-Style Striped Green Field */}
-            <div className="relative w-full aspect-[4/5] sm:aspect-[5/6] rounded-3xl overflow-hidden border-2 border-emerald-800 shadow-inner bg-gradient-to-b from-emerald-700 via-emerald-600 to-emerald-700">
-              <svg viewBox="0 0 400 500" className="absolute inset-0 w-full h-full pointer-events-none">
-                {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-                  <rect
-                    key={i}
-                    x="0"
-                    y={i * 62.5}
-                    width="400"
-                    height="62.5"
-                    fill={i % 2 === 0 ? '#15803D' : '#16A34A'}
-                  />
-                ))}
-                <g stroke="rgba(255,255,255,0.65)" strokeWidth="2.2" fill="none">
-                  <rect x="16" y="16" width="368" height="468" rx="6" />
-                  <line x1="16" y1="250" x2="384" y2="250" />
-                  <circle cx="200" cy="250" r="48" />
-                  <circle cx="200" cy="250" r="3" fill="#FFFFFF" />
-                  <rect x="104" y="16" width="192" height="72" />
-                  <rect x="148" y="16" width="104" height="30" />
-                  <rect x="104" y="412" width="192" height="72" />
-                  <rect x="148" y="454" width="104" height="30" />
-                </g>
-              </svg>
+            {/* Campo 11v11 (Verde) ou Quadra 5v5 (Futsal Azul) */}
+            <div
+              className={`relative w-full aspect-[4/5] sm:aspect-[5/6] rounded-3xl overflow-hidden border-2 shadow-inner ${
+                isQuadra
+                  ? 'border-blue-900 bg-gradient-to-b from-blue-700 via-blue-600 to-blue-700'
+                  : 'border-emerald-800 bg-gradient-to-b from-emerald-700 via-emerald-600 to-emerald-700'
+              }`}
+            >
+              {isQuadra ? (
+                <svg viewBox="0 0 400 500" className="absolute inset-0 w-full h-full pointer-events-none">
+                  {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                    <rect
+                      key={i}
+                      x="0"
+                      y={i * 62.5}
+                      width="400"
+                      height="62.5"
+                      fill={i % 2 === 0 ? '#1D4ED8' : '#1E40AF'}
+                    />
+                  ))}
+                  <g stroke="rgba(255,255,255,0.75)" strokeWidth="2.4" fill="none">
+                    <rect x="20" y="18" width="360" height="464" rx="6" />
+                    <line x1="20" y1="250" x2="380" y2="250" />
+                    <circle cx="200" cy="250" r="42" />
+                    <circle cx="200" cy="250" r="3" fill="#FFFFFF" />
+                    {/* D-shaped quadra keeper areas */}
+                    <path d="M 110 18 A 90 74 0 0 0 290 18" />
+                    <path d="M 110 482 A 90 74 0 0 1 290 482" />
+                    <circle cx="200" cy="72" r="2.8" fill="#FFFFFF" />
+                    <circle cx="200" cy="428" r="2.8" fill="#FFFFFF" />
+                  </g>
+                </svg>
+              ) : (
+                <svg viewBox="0 0 400 500" className="absolute inset-0 w-full h-full pointer-events-none">
+                  {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                    <rect
+                      key={i}
+                      x="0"
+                      y={i * 62.5}
+                      width="400"
+                      height="62.5"
+                      fill={i % 2 === 0 ? '#15803D' : '#16A34A'}
+                    />
+                  ))}
+                  <g stroke="rgba(255,255,255,0.65)" strokeWidth="2.2" fill="none">
+                    <rect x="16" y="16" width="368" height="468" rx="6" />
+                    <line x1="16" y1="250" x2="384" y2="250" />
+                    <circle cx="200" cy="250" r="48" />
+                    <circle cx="200" cy="250" r="3" fill="#FFFFFF" />
+                    <rect x="104" y="16" width="192" height="72" />
+                    <rect x="148" y="16" width="104" height="30" />
+                    <rect x="104" y="412" width="192" height="72" />
+                    <rect x="148" y="454" width="104" height="30" />
+                  </g>
+                </svg>
+              )}
 
               {slots.map((slot, idx) => {
                 const player = starters[idx];
@@ -278,7 +319,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                   >
                     <div className="relative">
                       <div
-                        className={`w-11 h-11 sm:w-13 sm:h-13 rounded-full flex flex-col items-center justify-center border-2 shadow-md ${
+                        className={`w-10 h-10 sm:w-13 sm:h-13 rounded-full flex flex-col items-center justify-center border-2 shadow-md ${
                           isSwapTarget
                             ? 'ring-4 ring-amber-300 border-white'
                             : unavailable
@@ -288,7 +329,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                         style={{ backgroundColor: club.kits.home.primaryColor }}
                       >
                         <span
-                          className="text-sm sm:text-base font-mono font-extrabold leading-none"
+                          className="text-xs sm:text-base font-mono font-extrabold leading-none"
                           style={{
                             color:
                               club.kits.home.primaryColor.toUpperCase() === '#F8FAFC'
@@ -299,7 +340,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                           {player.overall}
                         </span>
                         <span
-                          className="text-[9px] font-bold opacity-85"
+                          className="text-[8px] sm:text-[9px] font-bold opacity-85"
                           style={{
                             color:
                               club.kits.home.primaryColor.toUpperCase() === '#F8FAFC'
@@ -318,7 +359,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
                       )}
                     </div>
 
-                    <span className="mt-1 px-2 py-0.5 rounded-lg bg-white/95 text-slate-900 text-[10px] font-bold shadow-sm whitespace-nowrap max-w-[90px] truncate">
+                    <span className="mt-1 px-1.5 sm:px-2 py-0.5 rounded-lg bg-white/95 text-slate-900 text-[9px] sm:text-[10px] font-bold shadow-sm whitespace-nowrap max-w-[66px] sm:max-w-[92px] truncate">
                       {player.name.split(' ').slice(-1)[0]}
                     </span>
                     <StaminaBar stamina={player.stamina} compact />
@@ -330,9 +371,14 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
 
           {/* Right Column: Bench & Reserves */}
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">Banco de Reservas e Suplentes</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-slate-900">Banco de Reservas</h2>
+              <span className="text-xs font-mono font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                {bench.length}/{modeRules.maxReserves} reservas
+              </span>
+            </div>
             <p className="text-xs text-slate-500">
-              Toque em qualquer jogador no campo ou abaixo para ver detalhes ou fazer uma troca.
+              {modeRules.label}. Toque em qualquer jogador acima ou abaixo para ver detalhes ou fazer uma troca.
             </p>
 
             <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
@@ -489,7 +535,7 @@ export const TacticsView: React.FC<TacticsViewProps> = ({
               <div>
                 <h2 className="text-xl font-extrabold text-slate-900">10 Estilos de Jogo e Postura</h2>
                 <p className="text-sm text-slate-500">
-                  O estilo selecionado dita a postura tática e o desgaste de estamina dos 22 jogadores em campo.
+                  O estilo selecionado dita a postura tática e o desgaste de estamina dos {modeRules.starterCount * 2} jogadores em {isQuadra ? 'quadra' : 'campo'}.
                 </p>
               </div>
               <span className="text-sm font-mono font-extrabold text-emerald-700">

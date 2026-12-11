@@ -211,17 +211,101 @@ export const FORMATION_SLOTS: Record<Formation, FormationSlot[]> = {
     { role: 'MID', slotTag: 'WG', label: 'ME', x: 0.39, y: 0.14 },
     { role: 'ATT', slotTag: 'ST', label: 'CA', x: 0.49, y: 0.5 },
   ],
+  // --- MODO QUADRA 5v5 (1 GOLEIRO + 4 JOGADORES) ---
+  '1-2-1': [
+    { role: 'GK', slotTag: 'GOL', label: 'GOL', x: 0.08, y: 0.5 },
+    { role: 'DEF', slotTag: 'CB', label: 'FIX', x: 0.22, y: 0.5 },
+    { role: 'MID', slotTag: 'WG', label: 'ALD', x: 0.34, y: 0.8 },
+    { role: 'MID', slotTag: 'WG', label: 'ALE', x: 0.34, y: 0.2 },
+    { role: 'ATT', slotTag: 'ST', label: 'PIV', x: 0.47, y: 0.5 },
+  ],
+  '2-2': [
+    { role: 'GK', slotTag: 'GOL', label: 'GOL', x: 0.08, y: 0.5 },
+    { role: 'DEF', slotTag: 'CB', label: 'FIX', x: 0.23, y: 0.68 },
+    { role: 'DEF', slotTag: 'CB', label: 'FIX', x: 0.23, y: 0.32 },
+    { role: 'ATT', slotTag: 'WG', label: 'ALA', x: 0.43, y: 0.74 },
+    { role: 'ATT', slotTag: 'ST', label: 'PIV', x: 0.43, y: 0.26 },
+  ],
+  '1-1-2': [
+    { role: 'GK', slotTag: 'GOL', label: 'GOL', x: 0.08, y: 0.5 },
+    { role: 'DEF', slotTag: 'CB', label: 'FIX', x: 0.21, y: 0.5 },
+    { role: 'MID', slotTag: 'CM', label: 'ALA', x: 0.32, y: 0.5 },
+    { role: 'ATT', slotTag: 'WG', label: 'PIV', x: 0.46, y: 0.72 },
+    { role: 'ATT', slotTag: 'ST', label: 'PIV', x: 0.46, y: 0.28 },
+  ],
+  '2-1-1': [
+    { role: 'GK', slotTag: 'GOL', label: 'GOL', x: 0.08, y: 0.5 },
+    { role: 'DEF', slotTag: 'CB', label: 'FIX', x: 0.22, y: 0.68 },
+    { role: 'DEF', slotTag: 'CB', label: 'FIX', x: 0.22, y: 0.32 },
+    { role: 'MID', slotTag: 'CM', label: 'ALA', x: 0.35, y: 0.5 },
+    { role: 'ATT', slotTag: 'ST', label: 'PIV', x: 0.47, y: 0.5 },
+  ],
 };
 
 export const FORMATIONS_LIST: Formation[] = ['4-3-3', '4-4-2', '3-5-2', '4-2-3-1', '5-3-2', '4-1-4-1'];
+export const QUADRA_FORMATIONS_LIST: Formation[] = ['1-2-1', '2-2', '1-1-2', '2-1-1'];
 export const STYLES_LIST: PlayingStyle[] = Object.keys(PLAYING_STYLES) as PlayingStyle[];
+
+export interface TeamModeRules {
+  teamMode: '11v11' | '5v5';
+  label: string;
+  shortLabel: string;
+  starterCount: number;
+  maxReserves: number;
+  maxSquadSize: number;
+  defaultFormation: Formation;
+  formations: Formation[];
+}
+
+export function getTeamModeRules(teamMode?: '11v11' | '5v5'): TeamModeRules {
+  if (teamMode === '5v5') {
+    return {
+      teamMode: '5v5',
+      label: 'Quadra (1 GOL + 4 · até 2 reservas)',
+      shortLabel: 'Quadra 5v5',
+      starterCount: 5,
+      maxReserves: 2,
+      maxSquadSize: 7,
+      defaultFormation: '1-2-1',
+      formations: QUADRA_FORMATIONS_LIST,
+    };
+  }
+  return {
+    teamMode: '11v11',
+    label: 'Campo (11 titulares · até 5 reservas)',
+    shortLabel: 'Campo 11v11',
+    starterCount: 11,
+    maxReserves: 5,
+    maxSquadSize: 16,
+    defaultFormation: '4-3-3',
+    formations: FORMATIONS_LIST,
+  };
+}
+
+export function getFormationsForMode(teamMode?: '11v11' | '5v5'): Formation[] {
+  return getTeamModeRules(teamMode).formations;
+}
+
+export function normalizeFormationForMode(formation: Formation, teamMode?: '11v11' | '5v5'): Formation {
+  const valid = getFormationsForMode(teamMode);
+  return valid.includes(formation) ? formation : getTeamModeRules(teamMode).defaultFormation;
+}
 
 export function isPlayerAvailable(p: Player): boolean {
   return p.suspendedMatches === 0 && p.injuredMatches === 0;
 }
 
-export function autoPickLineup(players: Player[], formation: Formation): { starters: string[]; bench: string[] } {
-  const slots = FORMATION_SLOTS[formation];
+export function autoPickLineup(
+  players: Player[],
+  formation: Formation,
+  teamMode?: '11v11' | '5v5'
+): { starters: string[]; bench: string[] } {
+  const inferredMode: '11v11' | '5v5' =
+    teamMode || (QUADRA_FORMATIONS_LIST.includes(formation) ? '5v5' : '11v11');
+  const rules = getTeamModeRules(inferredMode);
+  const safeFormation = normalizeFormationForMode(formation, inferredMode);
+  const slots = FORMATION_SLOTS[safeFormation];
+
   const available = [...players]
     .filter(isPlayerAvailable)
     .sort((a, b) => b.overall * (0.5 + b.stamina / 200) - a.overall * (0.5 + a.stamina / 200));
@@ -245,9 +329,9 @@ export function autoPickLineup(players: Player[], formation: Formation): { start
   }
 
   // If still short due to massive injuries/suspensions, pull from rest
-  if (starters.length < 11) {
+  if (starters.length < rules.starterCount) {
     for (const p of players) {
-      if (starters.length >= 11) break;
+      if (starters.length >= rules.starterCount) break;
       if (!used.has(p.id) && isPlayerAvailable(p)) {
         used.add(p.id);
         starters.push(p.id);
@@ -257,7 +341,7 @@ export function autoPickLineup(players: Player[], formation: Formation): { start
 
   const bench = available
     .filter((p) => !used.has(p.id))
-    .slice(0, 7)
+    .slice(0, rules.maxReserves)
     .map((p) => p.id);
 
   return { starters, bench };
@@ -269,7 +353,9 @@ export function computeClubStrength(club: Club): {
   midfield: number;
   defense: number;
 } {
+  const rules = getTeamModeRules(club.teamMode);
   const starterPlayers = club.starters
+    .slice(0, rules.starterCount)
     .map((id) => club.players.find((p) => p.id === id))
     .filter((p): p is Player => Boolean(p));
 
@@ -277,7 +363,7 @@ export function computeClubStrength(club: Club): {
     return { overall: 70, attack: 70, midfield: 70, defense: 70 };
   }
 
-  const slots = FORMATION_SLOTS[club.formation];
+  const slots = FORMATION_SLOTS[normalizeFormationForMode(club.formation, club.teamMode)];
   let total = 0;
   let attSum = 0;
   let attCount = 0;
